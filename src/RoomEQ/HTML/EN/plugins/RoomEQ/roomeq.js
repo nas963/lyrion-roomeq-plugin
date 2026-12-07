@@ -349,7 +349,9 @@
 	function applyStatus(st) {
 		state.status = st;
 		$('ver').textContent = st.version ? 'v' + st.version : '';
-		var ps = $('player'), cur = ps.value || document.body.dataset.player;
+		var saved = null;
+		try { saved = localStorage.getItem('roomeq.player'); } catch (e) { /* private mode */ }
+		var ps = $('player'), cur = ps.value || saved || document.body.dataset.player;
 		ps.innerHTML = (st.players || []).map(function (p) { return '<option value="' + esc(p.id) + '">' + esc(p.name) + '</option>'; }).join('');
 		if (cur) ps.value = cur;
 		var ds = $('device');
@@ -414,6 +416,7 @@
 
 	$('measure').addEventListener('click', function () {
 		var ch = $('channel').value;
+		try { localStorage.setItem('roomeq.player', $('player').value); } catch (e) { /* private mode */ }
 		state.queue = ch === 'LR' ? ['R'] : [];
 		startOne(ch === 'LR' ? 'L' : ch);
 	});
