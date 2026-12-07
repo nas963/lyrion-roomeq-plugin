@@ -1,0 +1,453 @@
+/* RoomEQ F1 page: start measurements on the server, analyze the recordings here, draw the response.
+   Analysis: FFT deconvolution of the recording by the played sweep -> impulse response -> window around
+   the direct sound -> magnitude -> minus mic calibration -> fractional-octave smoothing -> power average. */
+(function () {
+	'use strict';
+
+	var F_MIN = 20, F_MAX = 20000;
+	var PRE_MS = 5, POST_MS = 500;       // window around the direct-sound peak
+	var SPEC_N = 65536;                  // FFT size of the windowed impulse response
+	var GRID_PER_OCT = 48;
+
+	var $ = function (id) { return document.getElementById(id); };
+	var state = { status: null, cal: null, cache: {}, sweeps: {}, busy: false, poll: null, queue: [] };
+
+	// ---------- server ----------
+
+	function rpc(player, cmd) {
+		return fetch('/jsonrpc.js', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ id: 1, method: 'slim.request', params: [player || '', cmd] })
+		}).then(function (r) { return r.json(); }).then(function (j) { return j.result || {}; });
+	}
+
+	function msg(text, kind) {
+		var m = $('msg');
+		if (!text) { m.hidden = true; return; }
+		m.textContent = text;
+		m.className = 'msg' + (kind ? ' ' + kind : '');
+		m.hidden = false;
+	}
+
+	var ERRORS = {
+		busy: 'A measurement is already running.',
+		no_mic: 'No capture device found. Plug in the measurement microphone.',
+		mic_failed: 'The microphone could not be opened (in use, or a wrong device).',
+		arecord_failed: 'arecord could not be started.',
+		short_recording: 'The recording ended too early.',
+		timeout: 'The measurement did not finish in time.',
+		no_player: 'Choose a player.',
+		bad_cal: 'This does not look like a calibration file.'
+	};
+
+	// ---------- WAV ----------
+
+	function parseWav(buf, want) {
+		var dv = new DataView(buf), p = 12, fmt = null;
+		while (p + 8 <= dv.byteLength) {
+			var id = String.fromCharCode(dv.getUint8(p), dv.getUint8(p + 1), dv.getUint8(p + 2), dv.getUint8(p + 3));
+			var len = dv.getUint32(p + 4, true);
+			if (id === 'fmt ') {
+				fmt = { ch: dv.getUint16(p + 10, true), rate: dv.getUint32(p + 12, true), bits: dv.getUint16(p + 22, true) };
+			} else if (id === 'data' && fmt) {
+				var bps = fmt.bits / 8, frame = bps * fmt.ch;
+				if (len === 0 || p + 8 + len > dv.byteLength) len = dv.byteLength - p - 8;
+				var n = Math.floor(len / frame), out = new Float64Array(n), c = Math.min(want || 0, fmt.ch - 1);
+				var o = p + 8 + c * bps, v, i;
+				for (i = 0; i < n; i++, o += frame) {
+					if (bps === 3) {
+						v = dv.getUint8(o) | (dv.getUint8(o + 1) << 8) | (dv.getInt8(o + 2) << 16);
+						out[i] = v / 8388608;
+					} else if (bps === 2) {
+						out[i] = dv.getInt16(o, true) / 32768;
+					} else {
+						out[i] = dv.getInt32(o, true) / 2147483648;
+					}
+				}
+				return { rate: fmt.rate, data: out };
+			}
+			p += 8 + len + (len & 1);
+		}
+		throw new Error('not a WAV file');
+	}
+
+	// ---------- FFT (in place, radix 2) ----------
+
+	var twiddle = {};
+	function fft(re, im, inverse) {
+		var n = re.length, i, j, k, len;
+		for (i = 1, j = 0; i < n; i++) {
+			var bit = n >> 1;
+			for (; j & bit; bit >>= 1) j ^= bit;
+			j ^= bit;
+			if (i < j) {
+				var t = re[i]; re[i] = re[j]; re[j] = t;
+				t = im[i]; im[i] = im[j]; im[j] = t;
+			}
+		}
+		var tw = twiddle[n];
+		if (!tw) {
+			tw = { c: new Float64Array(n / 2), s: new Float64Array(n / 2) };
+			for (i = 0; i < n / 2; i++) { tw.c[i] = Math.cos(2 * Math.PI * i / n); tw.s[i] = Math.sin(2 * Math.PI * i / n); }
+			twiddle[n] = tw;
+		}
+		var sgn = inverse ? 1 : -1;
+		for (len = 2; len <= n; len <<= 1) {
+			var half = len >> 1, step = n / len;
+			for (i = 0; i < n; i += len) {
+				for (k = 0; k < half; k++) {
+					var wr = tw.c[k * step], wi = sgn * tw.s[k * step];
+					var a = i + k, b = a + half;
+					var xr = re[b] * wr - im[b] * wi, xi = re[b] * wi + im[b] * wr;
+					re[b] = re[a] - xr; im[b] = im[a] - xi;
+					re[a] += xr; im[a] += xi;
+				}
+			}
+		}
+		if (inverse) for (i = 0; i < n; i++) { re[i] /= n; im[i] /= n; }
+	}
+
+	function pow2(n) { var p = 1; while (p < n) p <<= 1; return p; }
+
+	// ---------- analysis ----------
+
+	// Impulse response from recording and sweep; returns the windowed IR around the direct sound.
+	function impulse(rec, sweep, rate) {
+		var n = pow2(rec.length + sweep.length);
+		var rr = new Float64Array(n), ri = new Float64Array(n), sr = new Float64Array(n), si = new Float64Array(n), i;
+		rr.set(rec); sr.set(sweep);
+		fft(rr, ri, false); fft(sr, si, false);
+		var maxS = 0;
+		for (i = 0; i < n; i++) { var m = sr[i] * sr[i] + si[i] * si[i]; if (m > maxS) maxS = m; }
+		var df = rate / n;
+		for (i = 0; i <= n / 2; i++) {
+			var f = i * df;
+			var inBand = f >= F_MIN * 0.8 && f <= Math.min(F_MAX * 1.05, rate / 2);
+			var lam = maxS * (inBand ? 1e-6 : 1e3);
+			var s2 = sr[i] * sr[i] + si[i] * si[i] + lam;
+			var hr = (rr[i] * sr[i] + ri[i] * si[i]) / s2, hi = (ri[i] * sr[i] - rr[i] * si[i]) / s2;
+			rr[i] = hr; ri[i] = hi;
+			if (i > 0 && i < n / 2) { rr[n - i] = hr; ri[n - i] = -hi; }
+		}
+		fft(rr, ri, true);
+		// direct sound: largest peak among the possible delays (0 .. recording length)
+		var peak = 0, pv = 0, lim = rec.length;
+		for (i = 0; i < lim; i++) { var a = Math.abs(rr[i]); if (a > pv) { pv = a; peak = i; } }
+		var pre = Math.round(PRE_MS * rate / 1000), post = Math.round(POST_MS * rate / 1000);
+		var start = Math.max(0, peak - pre), end = Math.min(n, peak + post);
+		var len = end - start, w = new Float64Array(len), tail = Math.round(len * 0.2);
+		for (i = 0; i < len; i++) {
+			var g = 1;
+			if (i < peak - start) g = 0.5 * (1 - Math.cos(Math.PI * i / Math.max(1, peak - start)));
+			else if (i >= len - tail) g = 0.5 * (1 + Math.cos(Math.PI * (i - (len - tail)) / tail));
+			w[i] = rr[start + i] * g;
+		}
+		return { ir: w, delay: peak / rate };
+	}
+
+	// Power spectrum of the windowed IR, kept as a prefix sum for fast fractional-octave averages.
+	function spectrum(ir, rate) {
+		var n = Math.max(SPEC_N, pow2(ir.length));
+		var re = new Float64Array(n), im = new Float64Array(n), i;
+		re.set(ir);
+		fft(re, im, false);
+		var half = n / 2, cum = new Float64Array(half + 2);
+		for (i = 0; i <= half; i++) cum[i + 1] = cum[i] + re[i] * re[i] + im[i] * im[i];
+		return { cum: cum, df: rate / n, half: half };
+	}
+
+	function grid() {
+		var g = [], f = F_MIN;
+		while (f <= F_MAX * 1.0001) { g.push(f); f *= Math.pow(2, 1 / GRID_PER_OCT); }
+		return g;
+	}
+	var GRID = grid();
+
+	function calDb(f) {
+		var c = state.cal;
+		if (!c || !c.length) return 0;
+		if (f <= c[0][0]) return c[0][1];
+		if (f >= c[c.length - 1][0]) return c[c.length - 1][1];
+		var lo = 0, hi = c.length - 1;
+		while (hi - lo > 1) { var mid = (lo + hi) >> 1; if (c[mid][0] <= f) lo = mid; else hi = mid; }
+		var t = Math.log(f / c[lo][0]) / Math.log(c[hi][0] / c[lo][0]);
+		return c[lo][1] + t * (c[hi][1] - c[lo][1]);
+	}
+
+	// Smoothed response on GRID as linear power (calibration applied).
+	function smoothed(sp, frac) {
+		var out = new Float64Array(GRID.length), k = Math.pow(2, 1 / (2 * frac));
+		for (var j = 0; j < GRID.length; j++) {
+			var f = GRID[j];
+			var a = Math.max(1, Math.floor(f / k / sp.df)), b = Math.min(sp.half, Math.ceil(f * k / sp.df));
+			if (b < a) b = a;
+			var p = (sp.cum[b + 1] - sp.cum[a]) / (b - a + 1);
+			out[j] = p * Math.pow(10, -calDb(f) / 10);
+		}
+		return out;
+	}
+
+	function getSweep(name, ch) {
+		if (state.sweeps[name]) return Promise.resolve(state.sweeps[name]);
+		return fetch('/plugins/RoomEQ/sweep/' + name + '.wav').then(function (r) {
+			if (!r.ok) throw new Error('sweep ' + r.status);
+			return r.arrayBuffer();
+		}).then(function (b) {
+			var w = parseWav(b, ch === 'R' ? 1 : 0);
+			state.sweeps[name] = w.data;
+			return w.data;
+		});
+	}
+
+	function analyze(m) {
+		if (state.cache[m.id]) return Promise.resolve(state.cache[m.id]);
+		var sweepName = m.sweep;
+		return Promise.all([
+			fetch('/plugins/RoomEQ/rec/' + m.id + '.wav').then(function (r) {
+				if (!r.ok) throw new Error('recording ' + r.status);
+				return r.arrayBuffer();
+			}),
+			getSweep(sweepName, m.channel)
+		]).then(function (x) {
+			var rec = parseWav(x[0], 0), peak = 0, i;
+			for (i = 0; i < rec.data.length; i++) { var a = Math.abs(rec.data[i]); if (a > peak) peak = a; }
+			var imp = impulse(rec.data, x[1], rec.rate);
+			var res = { sp: spectrum(imp.ir, rec.rate), peakDb: 20 * Math.log10(peak + 1e-12), delay: imp.delay };
+			state.cache[m.id] = res;
+			return res;
+		});
+	}
+
+	// ---------- graph ----------
+
+	function css(v) { return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); }
+
+	function draw(curves) {
+		var cv = $('graph'), dpr = window.devicePixelRatio || 1;
+		var W = cv.clientWidth, H = Math.round(Math.min(420, Math.max(260, W * 0.5)));
+		cv.style.height = H + 'px';
+		cv.width = W * dpr; cv.height = H * dpr;
+		var g = cv.getContext('2d');
+		g.setTransform(dpr, 0, 0, dpr, 0, 0);
+		g.clearRect(0, 0, W, H);
+		var L = 40, R = 10, T = 10, B = 24, pw = W - L - R, ph = H - T - B;
+		var yMin = -30, yMax = 15;
+		curves.forEach(function (c) {
+			for (var j = 0; j < c.db.length; j++) {
+				if (c.db[j] > yMax - 3) yMax = Math.ceil((c.db[j] + 3) / 5) * 5;
+				if (c.db[j] < yMin + 3) yMin = Math.floor((c.db[j] - 3) / 5) * 5;
+			}
+		});
+		yMin = Math.max(yMin, -60); yMax = Math.min(yMax, 40);
+		var lx = function (f) { return L + pw * Math.log(f / F_MIN) / Math.log(F_MAX / F_MIN); };
+		var ly = function (d) { return T + ph * (yMax - d) / (yMax - yMin); };
+		g.font = '11px system-ui, sans-serif';
+		g.lineWidth = 1;
+		g.strokeStyle = css('--grid'); g.fillStyle = css('--axis');
+		[20, 30, 50, 100, 200, 300, 500, 1000, 2000, 3000, 5000, 10000, 20000].forEach(function (f) {
+			var x = Math.round(lx(f)) + 0.5;
+			g.beginPath(); g.moveTo(x, T); g.lineTo(x, T + ph); g.stroke();
+			if ([30, 300, 3000].indexOf(f) < 0) {
+				g.textAlign = 'center';
+				g.fillText(f >= 1000 ? (f / 1000) + 'k' : String(f), x, H - 6);
+			}
+		});
+		for (var d = yMin; d <= yMax; d += 5) {
+			var y = Math.round(ly(d)) + 0.5;
+			g.beginPath(); g.moveTo(L, y); g.lineTo(L + pw, y); g.stroke();
+			g.textAlign = 'right';
+			g.fillText(String(d), L - 6, y + 4);
+		}
+		g.save();
+		g.beginPath(); g.rect(L, T, pw, ph); g.clip();
+		curves.forEach(function (c) {
+			g.strokeStyle = c.color; g.globalAlpha = c.alpha; g.lineWidth = c.width;
+			g.beginPath();
+			for (var j = 0; j < GRID.length; j++) {
+				var x = lx(GRID[j]), yy = ly(c.db[j]);
+				if (j) g.lineTo(x, yy); else g.moveTo(x, yy);
+			}
+			g.stroke();
+		});
+		g.restore();
+		g.globalAlpha = 1;
+	}
+
+	function render() {
+		var st = state.status;
+		if (!st) return;
+		var frac = +$('smooth').value;
+		var sel = (st.measurements || []).filter(function (m) { return state.checked[m.id] !== false && state.cache[m.id]; });
+		var byCh = { L: [], R: [] };
+		sel.forEach(function (m) { byCh[m.channel].push(smoothed(state.cache[m.id].sp, frac)); });
+		var avg = {}, ref = 0, refN = 0;
+		['L', 'R'].forEach(function (ch) {
+			var list = byCh[ch];
+			if (!list.length) return;
+			var a = new Float64Array(GRID.length);
+			list.forEach(function (p) { for (var j = 0; j < a.length; j++) a[j] += p[j] / list.length; });
+			avg[ch] = a;
+			for (var j = 0; j < GRID.length; j++) {
+				if (GRID[j] >= 200 && GRID[j] <= 2000) { ref += 10 * Math.log10(a[j] + 1e-30); refN++; }
+			}
+		});
+		var off = refN ? ref / refN : 0;
+		var toDb = function (p) { var o = new Float64Array(p.length); for (var j = 0; j < p.length; j++) o[j] = 10 * Math.log10(p[j] + 1e-30) - off; return o; };
+		var curves = [], color = { L: css('--left'), R: css('--right') };
+		['L', 'R'].forEach(function (ch) {
+			if (byCh[ch].length > 1) byCh[ch].forEach(function (p) { curves.push({ db: toDb(p), color: color[ch], alpha: 0.35, width: 1 }); });
+			if (avg[ch]) curves.push({ db: toDb(avg[ch]), color: color[ch], alpha: 1, width: 2.2 });
+		});
+		draw(curves);
+		var leg = [];
+		['L', 'R'].forEach(function (ch) {
+			if (avg[ch]) leg.push('<span><i style="background:' + color[ch] + '"></i>' + (ch === 'L' ? 'Left' : 'Right')
+				+ (byCh[ch].length > 1 ? ' (average of ' + byCh[ch].length + ', thin: positions)' : '') + '</span>');
+		});
+		leg.push('<span>0 dB = mean of 200 Hz - 2 kHz' + (state.cal ? '' : ', no mic calibration') + '</span>');
+		$('legend').innerHTML = leg.join('');
+	}
+
+	// ---------- list ----------
+
+	function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+
+	function fmtTime(id) { return id.slice(6, 8) + '.' + id.slice(4, 6) + '. ' + id.slice(9, 11) + ':' + id.slice(11, 13) + ':' + id.slice(13, 15); }
+
+	function renderList() {
+		var ms = (state.status && state.status.measurements) || [];
+		$('list').innerHTML = ms.slice().reverse().map(function (m) {
+			var c = state.cache[m.id], pk = c ? c.peakDb : null;
+			var bad = pk != null && (pk > -1 || pk < -40);
+			return '<tr><td><input type="checkbox" data-id="' + esc(m.id) + '"' + (state.checked[m.id] !== false ? ' checked' : '') + '></td>'
+				+ '<td>' + esc(fmtTime(m.id)) + '</td><td>' + esc(m.channel) + '</td><td>' + esc(m.label) + '</td>'
+				+ '<td>' + esc(m.level) + '</td><td' + (bad ? ' class="bad"' : '') + '>' + (pk == null ? '...' : pk.toFixed(1)) + '</td>'
+				+ '<td>' + esc(m.player_name) + '</td></tr>';
+		}).join('') || '<tr><td colspan="7" class="muted">No measurements yet.</td></tr>';
+	}
+
+	function analyzeAll() {
+		var ms = (state.status && state.status.measurements) || [];
+		var todo = ms.filter(function (m) { return !state.cache[m.id]; });
+		var next = function () {
+			var m = todo.shift();
+			if (!m) { renderList(); render(); return; }
+			setTimeout(function () {
+				analyze(m).then(function (r) {
+					if (r.peakDb > -1) msg('Recording ' + fmtTime(m.id) + ' clipped (peak ' + r.peakDb.toFixed(1) + ' dBFS). Lower the level.', 'warn');
+					else if (r.peakDb < -40) msg('Recording ' + fmtTime(m.id) + ' is very quiet (peak ' + r.peakDb.toFixed(1) + ' dBFS). Raise the level or the amplifier.', 'warn');
+				}).catch(function (e) { msg('Analysis of ' + m.id + ' failed: ' + e.message, 'err'); })
+					.then(function () { renderList(); render(); next(); });
+			}, 10);
+		};
+		next();
+	}
+
+	// ---------- status / measure ----------
+
+	function applyStatus(st) {
+		state.status = st;
+		$('ver').textContent = st.version ? 'v' + st.version : '';
+		var ps = $('player'), cur = ps.value || document.body.dataset.player;
+		ps.innerHTML = (st.players || []).map(function (p) { return '<option value="' + esc(p.id) + '">' + esc(p.name) + '</option>'; }).join('');
+		if (cur) ps.value = cur;
+		var ds = $('device');
+		ds.innerHTML = (st.devices || []).map(function (d) { return '<option value="' + esc(d.device) + '">' + esc(d.name) + '</option>'; }).join('')
+			|| '<option value="">(none)</option>';
+		if (st.device) ds.value = st.device;
+		if (!state.levelSet && st.level) { $('level').value = -st.level; state.levelSet = true; }
+		$('calstate').textContent = st.calibrated ? 'Calibration loaded.' : 'No calibration file.';
+		var running = st.state === 'measuring';
+		$('measure').disabled = running;
+		$('stop').hidden = !running;
+		$('prog').hidden = !running;
+		if (running) {
+			$('prog-fill').style.width = Math.min(100, 100 * st.elapsed / st.total) + '%';
+			$('prog-text').textContent = 'Measuring ' + (st.channel === 'R' ? 'right' : 'left') + ' channel...';
+		} else {
+			$('prog-text').textContent = '';
+		}
+		renderList();
+	}
+
+	function refresh() {
+		return rpc('', ['roomeq', 'status']).then(function (st) {
+			var was = state.status && state.status.state;
+			applyStatus(st);
+			if (st.state === 'measuring') { schedule(500); return st; }
+			if (was === 'measuring') {
+				if (st.last_error) { msg(ERRORS[st.last_error] || st.last_error, 'err'); state.queue = []; }
+				else if (state.queue.length) { startOne(state.queue.shift()); }
+				else msg('');
+			}
+			analyzeAll();
+			return st;
+		});
+	}
+
+	function schedule(ms) { clearTimeout(state.poll); state.poll = setTimeout(refresh, ms); }
+
+	function startOne(ch) {
+		var player = $('player').value;
+		var att = Math.abs(Math.round(+$('level').value || -20));
+		rpc(player, ['roomeq', 'measure', 'channel:' + ch, 'level:' + att, 'label:' + $('label').value.trim()]).then(function (r) {
+			if (r.error) { msg(ERRORS[r.error] || r.error, 'err'); state.queue = []; return refresh(); }
+			msg('');
+			schedule(300);
+		});
+	}
+
+	function loadCal() {
+		return rpc('', ['roomeq', 'calget']).then(function (r) {
+			var pts = [];
+			String(r.text || '').split(/\r?\n/).forEach(function (l) {
+				var m = l.match(/^\s*(\d+(?:\.\d+)?)\s+([-+]?\d+(?:\.\d+)?)/);
+				if (m) pts.push([+m[1], +m[2]]);
+			});
+			pts.sort(function (a, b) { return a[0] - b[0]; });
+			state.cal = pts.length ? pts : null;
+		});
+	}
+
+	state.checked = {};
+
+	$('measure').addEventListener('click', function () {
+		var ch = $('channel').value;
+		state.queue = ch === 'LR' ? ['R'] : [];
+		startOne(ch === 'LR' ? 'L' : ch);
+	});
+	$('stop').addEventListener('click', function () { state.queue = []; rpc('', ['roomeq', 'stop']).then(refresh); });
+	$('device').addEventListener('change', function () { rpc('', ['roomeq', 'device', 'device:' + $('device').value]); });
+	$('smooth').addEventListener('change', render);
+	$('list').addEventListener('change', function (e) {
+		if (e.target.dataset.id) { state.checked[e.target.dataset.id] = e.target.checked; render(); }
+	});
+	$('delete').addEventListener('click', function () {
+		var all = ((state.status && state.status.measurements) || []).map(function (m) { return m.id; });
+		var del = all.filter(function (id) { return state.checked[id] !== false; });
+		if (!del.length || !confirm('Delete ' + del.length + ' selected measurement(s)?')) return;
+		rpc('', ['roomeq', 'delete', 'id:' + del.join(',')]).then(function () {
+			del.forEach(function (id) { delete state.cache[id]; delete state.checked[id]; });
+			refresh().then(render);
+		});
+	});
+	$('calfile').addEventListener('change', function (e) {
+		var f = e.target.files[0];
+		if (!f) return;
+		f.text().then(function (t) {
+			return rpc('', ['roomeq', 'calset', 'text:' + t]);
+		}).then(function (r) {
+			if (r.error) msg(ERRORS[r.error] || r.error, 'err');
+			else msg('Calibration loaded (' + r.points + ' points).');
+			return loadCal();
+		}).then(function () { refresh(); render(); });
+		e.target.value = '';
+	});
+	$('calclear').addEventListener('click', function () {
+		rpc('', ['roomeq', 'calset', 'text:']).then(loadCal).then(function () { refresh(); render(); });
+	});
+	window.addEventListener('resize', function () { clearTimeout(state.rs); state.rs = setTimeout(render, 150); });
+
+	loadCal().then(refresh);
+})();

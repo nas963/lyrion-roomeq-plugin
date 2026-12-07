@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Room EQ</title>
+<link rel="stylesheet" href="[% webroot %]plugins/RoomEQ/roomeq.css?v=[% roomeqStamp %]">
+</head>
+<body data-player="[% roomeqPlayer | html %]">
+<main class="wrap">
+  <header class="top">
+    <h1>Room EQ</h1>
+    <span id="ver" class="muted"></span>
+  </header>
+  <div id="msg" class="msg" role="status" hidden></div>
+
+  <section class="card">
+    <h2>Measure</h2>
+    <div class="grid">
+      <label>Player <select id="player"></select></label>
+      <label>Microphone <select id="device"></select></label>
+      <label>Level (dBFS) <input id="level" type="number" min="-60" max="-3" step="1" value="-20"></label>
+      <label>Channel
+        <select id="channel">
+          <option value="LR">Left, then right</option>
+          <option value="L">Left</option>
+          <option value="R">Right</option>
+        </select>
+      </label>
+      <label>Position <input id="label" type="text" maxlength="40" placeholder="e.g. sofa center"></label>
+    </div>
+    <div class="row">
+      <button id="measure" class="primary">Measure</button>
+      <button id="stop" hidden>Stop</button>
+      <div class="prog" id="prog" hidden><div id="prog-fill"></div></div>
+      <span id="prog-text" class="muted"></span>
+    </div>
+    <p class="hint">Start with the amplifier low. The sweep is 8 s per channel and replaces the queue
+      while it plays; the queue comes back afterwards, stopped. Aim for a recording peak between
+      -30 and -6 dBFS.</p>
+  </section>
+
+  <section class="card">
+    <div class="row between">
+      <h2>Response</h2>
+      <label class="inline">Smoothing
+        <select id="smooth">
+          <option value="3">1/3 oct</option>
+          <option value="6" selected>1/6 oct</option>
+          <option value="12">1/12 oct</option>
+          <option value="24">1/24 oct</option>
+          <option value="48">1/48 oct</option>
+        </select>
+      </label>
+    </div>
+    <canvas id="graph" height="360"></canvas>
+    <div id="legend" class="legend"></div>
+  </section>
+
+  <section class="card">
+    <div class="row between">
+      <h2>Measurements</h2>
+      <button id="delete">Delete selected</button>
+    </div>
+    <table class="list">
+      <thead><tr><th></th><th>Time</th><th>Ch</th><th>Position</th><th>Level</th><th>Peak</th><th>Player</th></tr></thead>
+      <tbody id="list"></tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>Microphone calibration</h2>
+    <div class="row">
+      <input id="calfile" type="file" accept=".txt,.cal,.frd,text/plain">
+      <button id="calclear">Remove</button>
+      <span id="calstate" class="muted"></span>
+    </div>
+    <p class="hint">The calibration file of your microphone (UMIK-1: from the miniDSP site, by serial number).
+      Use the 0 degree file when the microphone points at the speakers, the 90 degree file when it points up.</p>
+  </section>
+</main>
+<script src="[% webroot %]plugins/RoomEQ/roomeq.js?v=[% roomeqStamp %]"></script>
+</body>
+</html>
