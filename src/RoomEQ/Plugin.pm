@@ -28,6 +28,7 @@ use Slim::Utils::Prefs;
 use Slim::Utils::Timers;
 
 use Plugins::RoomEQ::Devices;
+use Plugins::RoomEQ::DSP;
 use Plugins::RoomEQ::Sweep;
 use Plugins::RoomEQ::Web;
 
@@ -108,6 +109,13 @@ sub measurements {
 	}
 	closedir $dh;
 	return \@m;
+}
+
+# before any initPlugin: SqueezeDSP (if installed) must not take over every player when it starts
+sub preinitPlugin {
+	$prefs->init({ dspPlayers => [] });
+	Plugins::RoomEQ::DSP::preinit();
+	return;
 }
 
 sub initPlugin {
