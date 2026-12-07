@@ -365,11 +365,14 @@
 
 	function renderList() {
 		var ms = roomMs();
+		// a position being typed in must not be wiped by a refresh
+		if (document.activeElement && document.activeElement.classList.contains('pos')) return;
 		$('list').innerHTML = ms.slice().reverse().map(function (m) {
 			var c = state.cache[m.id], pk = c ? c.peakDb : null;
 			var bad = pk != null && (pk > -1 || pk < -40);
 			return '<tr><td><input type="checkbox" data-id="' + esc(m.id) + '"' + (state.checked[m.id] !== false ? ' checked' : '') + '></td>'
-				+ '<td>' + esc(fmtTime(m.id)) + '</td><td>' + esc(m.channel) + '</td><td>' + esc(m.label) + '</td>'
+				+ '<td>' + esc(fmtTime(m.id)) + '</td><td>' + esc(m.channel) + '</td><td><input class="pos" type="text" maxlength="40" data-pos="' + esc(m.id)
+					+ '" value="' + esc(m.label) + '" placeholder="add position" aria-label="Position"></td>'
 				+ '<td>' + esc(m.level) + '</td><td' + (bad ? ' class="bad"' : '') + '>' + (pk == null ? '...' : pk.toFixed(1)) + '</td>'
 				+ '<td>' + esc((m.device === 'browser' ? 'device: ' : 'server: ') + (m.device_name || '')) + (calibratedMic(m) && state.cal ? ' (cal)' : '') + '</td>'
 				+ '<td>' + esc(m.player_name) + '</td></tr>';
@@ -743,6 +746,23 @@
 	});
 	$('list').addEventListener('change', function (e) {
 		if (e.target.dataset.id) { state.checked[e.target.dataset.id] = e.target.checked; render(); }
+		var id = e.target.dataset.pos;
+		if (!id) return;
+		var m = roomMs().filter(function (x) { return x.id === id; })[0], val = e.target.value.trim();
+		if (!m || val === (m.label || '')) return;
+		rpc('', ['roomeq', 'label', 'id:' + id, 'label:' + val]).then(function (r) {
+			if (r.error) { msg('Position not saved: ' + r.error, 'err'); return; }
+			m.label = r.label;
+			render();
+		});
+	});
+	$('list').addEventListener('keydown', function (e) {
+		if (e.target.dataset.pos && e.key === 'Enter') e.target.blur();
+		if (e.target.dataset.pos && e.key === 'Escape') {
+			var m = roomMs().filter(function (x) { return x.id === e.target.dataset.pos; })[0];
+			e.target.value = m ? m.label || '' : '';
+			e.target.blur();
+		}
 	});
 	$('delete').addEventListener('click', function () {
 		var all = roomMs().map(function (m) { return m.id; });

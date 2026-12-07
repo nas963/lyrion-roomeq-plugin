@@ -52,4 +52,7 @@ canvas { width: 100%; display: block; }
 .list th { text-align: left; color: var(--muted); font-weight: normal; font-size: 12px; }
 .list th, .list td { padding: 5px 6px; border-bottom: 1px solid var(--line); }
 .list td.bad { color: var(--warn); }
+.list input.pos { width: 100%; min-width: 90px; background: transparent; border-color: transparent; padding: 2px 4px; font-size: 14px; }
+.list input.pos:hover { border-color: var(--line); }
+.list input.pos:focus { border-color: var(--accent); background: var(--bg); outline: none; }
 @media (max-width: 600px) { .list th:nth-child(8), .list td:nth-child(8) { display: none; } }

@@ -2,7 +2,7 @@ package Plugins::RoomEQ::Plugin;
 
 # RoomEQ F1: plays a sweep on a player and records it with a measurement microphone on the server.
 # All analysis is done by the web page (plugins/RoomEQ/index.html); here only play, record, store.
-# CLI: roomeq status | measure channel:L|R level:<dB> label:<text> | delete id:<id> | device device:<hw>
+# CLI: roomeq status | measure channel:L|R level:<dB> label:<text> | delete id:<id> | label id:<id> label:<text> | device device:<hw>
 #      | calset text:<cal file> | calget | stop
 
 use strict;
@@ -121,6 +121,7 @@ sub initPlugin {
 		stop    => [ 0, 0, 1, \&_cli_stop ],
 		upload  => [ 0, 0, 1, \&_cli_upload ],
 		delete  => [ 0, 0, 1, \&_cli_delete ],
+		label   => [ 0, 0, 1, \&_cli_label ],
 		device  => [ 0, 0, 1, \&_cli_device ],
 		room    => [ 0, 0, 1, \&_cli_room ],
 		calset  => [ 0, 0, 1, \&_cli_calset ],
@@ -430,6 +431,25 @@ sub _cli_delete {
 		unlink rec_file($id), catfile(data_dir(), 'rec', "$id.json");
 	}
 	_done($request, undef, deleted => scalar @ids);
+}
+
+# roomeq label id:<id> label:<text> - the position name of a measurement, changed afterwards
+sub _cli_label {
+	my ($request) = @_;
+	my $id = _param($request, 'id') // '';
+	return _done($request, 'bad_id') unless $id =~ /^\d{8}-\d{6}\z/;
+	my $file = catfile(data_dir(), 'rec', "$id.json");
+	open my $in, '<:raw', $file or return _done($request, 'not_found');
+	my $m = do { local $/; eval { _json()->decode(<$in>) } };
+	close $in;
+	return _done($request, 'not_found') unless $m;
+	(my $label = _param($request, 'label') // '') =~ s/^\s+|\s+$//g;
+	$m->{label} = substr($label, 0, 40);
+	open my $out, '>:raw', "$file.tmp" or return _done($request, 'write_failed');
+	print $out _json()->encode($m);
+	close $out;
+	rename "$file.tmp", $file or return _done($request, 'write_failed');
+	_done($request, undef, label => $m->{label});
 }
 
 # Calibration file in the miniDSP text format: an optional header line, then "freq dB [phase]" lines.
