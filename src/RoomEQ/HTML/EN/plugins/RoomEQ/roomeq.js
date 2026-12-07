@@ -439,7 +439,8 @@
 		var f = e.target.files[0];
 		if (!f) return;
 		f.text().then(function (t) {
-			return rpc('', ['roomeq', 'calset', 'text:' + t]);
+			// base64: LMS takes a tagged value only up to the first line break
+			return rpc('', ['roomeq', 'calset', 'b64:' + btoa(unescape(encodeURIComponent(t)))]);
 		}).then(function (r) {
 			if (r.error) msg(ERRORS[r.error] || r.error, 'err');
 			else msg('Calibration loaded (' + r.points + ' points).');

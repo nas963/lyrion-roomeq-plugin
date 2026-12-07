@@ -12,6 +12,7 @@ use base qw(Slim::Plugin::Base);
 
 use File::Spec::Functions qw(catdir catfile);
 use JSON::PP ();
+use MIME::Base64 ();
 use POSIX ();
 use Proc::Background;
 use Time::HiRes ();
@@ -269,7 +270,9 @@ sub _cli_delete {
 # Calibration file in the miniDSP text format: an optional header line, then "freq dB [phase]" lines.
 sub _cli_calset {
 	my ($request) = @_;
-	my $text = _param($request, 'text') // '';
+	# b64: (the page) - LMS cuts a tagged value at the first line break; text: for one-line use (clear)
+	my $b64 = _param($request, 'b64');
+	my $text = defined $b64 ? MIME::Base64::decode_base64($b64) : (_param($request, 'text') // '');
 	if ($text eq '') { unlink cal_file(); return _done($request) }
 	my $n = grep { /^\s*\d+(?:\.\d+)?\s+[-+]?\d+(?:\.\d+)?/ } split /\r?\n/, $text;
 	return _done($request, 'bad_cal') if $n < 10 || length($text) > 200_000;
