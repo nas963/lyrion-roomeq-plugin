@@ -55,4 +55,16 @@ canvas { width: 100%; display: block; }
 .list input.pos { width: 100%; min-width: 90px; background: transparent; border-color: transparent; padding: 2px 4px; font-size: 14px; }
 .list input.pos:hover { border-color: var(--line); }
 .list input.pos:focus { border-color: var(--accent); background: var(--bg); outline: none; }
-@media (max-width: 600px) { .list th:nth-child(8), .list td:nth-child(8) { display: none; } }
+.scroll-x { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.list th, .list td { white-space: nowrap; }
+.list td:nth-child(4) { min-width: 140px; }
+/* nothing may make the page wider than the phone: long links wrap, selects shrink */
+html, body { overflow-x: hidden; }
+a { overflow-wrap: anywhere; }
+select { max-width: 100%; }
+.grid > label, .row > * { min-width: 0; }
+@media (max-width: 600px) {
+	.wrap { padding: 8px 8px 32px; }
+	.card { padding: 10px; }
+	.grid { grid-template-columns: 1fr 1fr; }
+}
