@@ -1,4 +1,4 @@
-/* RoomEQ F1 page: start measurements on the server, analyze the recordings here, draw the response.
+/* RoomEQ page: start measurements on the server, analyze the recordings here, draw the response, fit a PEQ.
    Analysis: FFT deconvolution of the recording by the played sweep -> impulse response -> window around
    the direct sound -> magnitude -> minus mic calibration -> fractional-octave smoothing -> power average. */
 (function () {
@@ -10,7 +10,7 @@
 	var GRID_PER_OCT = 48;
 
 	var $ = function (id) { return document.getElementById(id); };
-	var state = { status: null, cal: null, cache: {}, sweeps: {}, busy: false, poll: null, queue: [] };
+	var state = { status: null, cal: null, cache: {}, sweeps: {}, busy: false, poll: null, queue: [], fit: {} };
 
 	// ---------- server ----------
 
@@ -305,6 +305,7 @@
 		g.beginPath(); g.rect(L, T, pw, ph); g.clip();
 		curves.forEach(function (c) {
 			g.strokeStyle = c.color; g.globalAlpha = c.alpha; g.lineWidth = c.width;
+			g.setLineDash(c.dash || []);
 			g.beginPath();
 			for (var j = 0; j < GRID.length; j++) {
 				var x = lx(GRID[j]), yy = ly(c.db[j]);
@@ -313,7 +314,82 @@
 			g.stroke();
 		});
 		g.restore();
+		g.setLineDash([]);
 		g.globalAlpha = 1;
+	}
+
+	// ---------- correction (F2) ----------
+
+	var PEQ = window.RoomEQPeq;
+	var FIT_FRAC = 6;    // the fit works on 1/6 octave: finer detail is not the same two seats apart
+
+	function corrOpts() {
+		return { target: $('target').value, fmax: +$('fmax').value, maxBoost: +$('boost').value, count: +$('count').value };
+	}
+
+	function corrSave() {
+		var r = curRoom();
+		if (!r) return;
+		try { localStorage.setItem('roomeq.corr.' + r.id, JSON.stringify(corrOpts())); } catch (e) { /* private mode */ }
+	}
+
+	function corrLoad() {
+		var r = curRoom(), o = null;
+		if (!r || state.corrRoom === r.id) return;
+		state.corrRoom = r.id;
+		try { o = JSON.parse(localStorage.getItem('roomeq.corr.' + r.id) || 'null'); } catch (e) { /* private mode */ }
+		o = o || { target: 'harman', fmax: 500, maxBoost: 0, count: 8 };
+		$('target').value = o.target; $('fmax').value = String(o.fmax);
+		$('boost').value = String(o.maxBoost); $('count').value = String(o.count);
+	}
+
+	// fit per channel, remembered until the measurements or the settings change
+	function corrections(byCh, off) {
+		var o = corrOpts(), tgt = PEQ.target(o.target, GRID), out = { target: tgt, ch: {} };
+		['L', 'R'].forEach(function (ch) {
+			var list = byCh[ch];
+			if (!list.length) return;
+			var key = JSON.stringify([o, list.map(function (m) { return m.id; }), !!state.cal, off.toFixed(2)]);
+			if (state.fit[ch] && state.fit[ch].key === key) { out.ch[ch] = state.fit[ch]; return; }
+			var a = new Float64Array(GRID.length);
+			list.forEach(function (m) {
+				var p = smoothed(state.cache[m.id].sp, FIT_FRAC, !calibratedMic(m));
+				for (var j = 0; j < a.length; j++) a[j] += p[j] / list.length;
+			});
+			for (var j = 0; j < a.length; j++) a[j] = 10 * Math.log10(a[j] + 1e-30) - off;
+			var r = PEQ.fit(a, tgt, GRID, { fmax: o.fmax, maxBoost: o.maxBoost, count: o.count });
+			r.key = key;
+			r.preamp = Math.max(0, Math.max.apply(null, Array.prototype.slice.call(r.db)));
+			state.fit[ch] = r;
+			out.ch[ch] = r;
+		});
+		return out;
+	}
+
+	function copyText(t) {
+		if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(t);
+		var ta = document.createElement('textarea');
+		ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
+		document.body.appendChild(ta); ta.select();
+		try { document.execCommand('copy'); } finally { document.body.removeChild(ta); }
+		return Promise.resolve();
+	}
+
+	function renderPeq(corr) {
+		var html = ['L', 'R'].filter(function (ch) { return corr && corr.ch[ch]; }).map(function (ch) {
+			var r = corr.ch[ch], color = css(ch === 'L' ? '--left' : '--right');
+			var rows = r.filters.map(function (p, i) {
+				return '<tr><td>' + (i + 1) + '</td><td>' + p.f.toFixed(1) + ' Hz</td><td>' + (p.g > 0 ? '+' : '') + p.g.toFixed(1)
+					+ ' dB</td><td>' + p.q.toFixed(2) + '</td></tr>';
+			}).join('') || '<tr><td colspan="4" class="muted">Nothing to correct: within 1 dB of the target.</td></tr>';
+			return '<div class="peq-ch"><div class="row between"><b style="color:' + color + '">' + (ch === 'L' ? 'Left' : 'Right')
+				+ '</b><button data-copy="' + ch + '"' + (r.filters.length ? '' : ' disabled') + '>Copy (REW format)</button></div>'
+				+ '<table class="list"><thead><tr><th>#</th><th>Frequency</th><th>Gain</th><th>Q</th></tr></thead><tbody>' + rows + '</tbody></table>'
+				+ (r.preamp > 0.05 ? '<div class="muted">Needs a preamp of -' + r.preamp.toFixed(1) + ' dB (no clipping on the boosts).</div>' : '')
+				+ '</div>';
+		}).join('');
+		$('peq').innerHTML = html || '<p class="muted">No measurements selected.</p>';
+		state.lastCorr = corr;
 	}
 
 	function render() {
@@ -337,17 +413,32 @@
 		var off = refN ? ref / refN : 0;
 		var toDb = function (p) { var o = new Float64Array(p.length); for (var j = 0; j < p.length; j++) o[j] = 10 * Math.log10(p[j] + 1e-30) - off; return o; };
 		var curves = [], color = { L: css('--left'), R: css('--right') };
+		corrLoad();
+		var selCh = { L: [], R: [] };
+		sel.forEach(function (m) { selCh[m.channel].push(m); });
+		var corr = refN ? corrections(selCh, off) : null, showC = corr && $('showcorr').checked;
+		renderPeq(corr);
 		['L', 'R'].forEach(function (ch) {
-			if (byCh[ch].length > 1) byCh[ch].forEach(function (p) { curves.push({ db: toDb(p), color: color[ch], alpha: 0.35, width: 1 }); });
-			if (avg[ch]) curves.push({ db: toDb(avg[ch]), color: color[ch], alpha: 1, width: 2.2 });
+			if (byCh[ch].length > 1 && !showC) byCh[ch].forEach(function (p) { curves.push({ db: toDb(p), color: color[ch], alpha: 0.35, width: 1 }); });
+			if (!avg[ch]) return;
+			var db = toDb(avg[ch]);
+			curves.push({ db: db, color: color[ch], alpha: showC ? 0.45 : 1, width: showC ? 1.5 : 2.2 });
+			if (showC && corr.ch[ch]) {
+				var c = new Float64Array(db.length), f = corr.ch[ch].db;
+				for (var j = 0; j < db.length; j++) c[j] = db[j] + f[j];
+				curves.push({ db: c, color: color[ch], alpha: 1, width: 2.2 });
+			}
 		});
+		if (showC) curves.push({ db: corr.target, color: css('--fg'), alpha: 0.7, width: 1.5, dash: [6, 4] });
 		var dims = roomDims(), modes = dims && $('modes').checked ? roomModes(dims) : null;
 		draw(curves, modes);
 		var leg = [];
 		['L', 'R'].forEach(function (ch) {
 			if (avg[ch]) leg.push('<span><i style="background:' + color[ch] + '"></i>' + (ch === 'L' ? 'Left' : 'Right')
-				+ (byCh[ch].length > 1 ? ' (average of ' + byCh[ch].length + ', thin: positions)' : '') + '</span>');
+				+ (showC ? ' (thin: measured, thick: corrected)' : byCh[ch].length > 1 ? ' (average of ' + byCh[ch].length + ', thin: positions)' : '') + '</span>');
 		});
+		if (showC) leg.push('<span><i style="background:none;border-top:2px dashed ' + css('--fg') + '"></i>Target: '
+			+ esc(PEQ.TARGETS[$('target').value].name) + '</span>');
 		if (modes) {
 			leg.push('<span>Room modes: <b style="color:' + css('--mode-l') + '">L</b> length, <b style="color:' + css('--mode-w')
 				+ '">W</b> width, <b style="color:' + css('--mode-h') + '">H</b> height (axial, order 1, 2...), '
@@ -713,6 +804,18 @@
 	$('stop').addEventListener('click', function () { state.queue = []; rpc('', ['roomeq', 'stop']).then(refresh); });
 	$('device').addEventListener('change', function () { rpc('', ['roomeq', 'device', 'device:' + $('device').value]); });
 	$('smooth').addEventListener('change', render);
+	['target', 'fmax', 'boost', 'count'].forEach(function (id) {
+		$(id).addEventListener('change', function () { corrSave(); render(); });
+	});
+	$('showcorr').addEventListener('change', render);
+	$('peq').addEventListener('click', function (e) {
+		var ch = e.target.dataset.copy, r = ch && state.lastCorr && state.lastCorr.ch[ch];
+		if (!r) return;
+		copyText(PEQ.rewText(r.filters)).then(function () {
+			e.target.textContent = 'Copied';
+			setTimeout(function () { e.target.textContent = 'Copy (REW format)'; }, 1500);
+		});
+	});
 	['room-l', 'room-w', 'room-h'].forEach(function (id) {
 		$(id).addEventListener('change', function () {
 			var d = roomDims();

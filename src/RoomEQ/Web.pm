@@ -19,7 +19,7 @@ my $DIR = File::Basename::dirname(__FILE__);
 
 sub _stamp {
 	my $m = 0;
-	for my $f (qw(roomeq.js roomeq.css)) {
+	for my $f (qw(roomeq.js roomeq.css peq.js)) {
 		my $t = (stat File::Spec->catfile($DIR, 'HTML', 'EN', 'plugins', 'RoomEQ', $f))[9];
 		$m = $t if $t && $t > $m;
 	}

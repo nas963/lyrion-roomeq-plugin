@@ -44,6 +44,8 @@ canvas { width: 100%; display: block; }
 .legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--muted); margin-top: 6px; }
 .legend i { display: inline-block; width: 18px; height: 3px; vertical-align: middle; margin-right: 6px; }
 .room { margin-top: 10px; }
+.peq { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin-top: 12px; }
+.peq .list td, .peq .list th { white-space: nowrap; }
 .lmeter { margin: 10px 0 6px; height: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
 #local-fill { height: 100%; width: 0; background: var(--accent); }
 #local-fill.hot { background: var(--err); }
