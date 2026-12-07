@@ -143,13 +143,19 @@
       </label>
     </div>
     <label class="inline"><input id="showcorr" type="checkbox" checked> Show the target and the corrected response on the graph</label>
-    <div id="peq" class="peq"></div>
+    <div id="peq" class="peq"><div class="wait"><span class="spin"></span><span class="muted">Analyzing measurements...</span></div></div>
+    <p class="hint">Edit the filters on each channel's graph: drag a point (left-right: frequency, up-down: gain),
+      turn the mouse wheel over it for Q (narrower or wider), double-click an empty spot to add a filter there and a
+      point to remove it. The table takes exact values too. Thin line: measured, thick: corrected, dashed: target,
+      the line around 0 dB: the filters themselves.</p>
     <div id="dsp" class="dsp" hidden>
       <div class="row">
         <button id="dsp-apply" class="primary">Apply to player</button>
         <button id="dsp-off">Turn correction off</button>
         <span id="dsp-state" class="muted"></span>
       </div>
+      <label class="inline"><input id="dsp-live" type="checkbox" disabled> Send edits to the player as you make them
+        (while the correction is on; a playing track may skip briefly on each change)</label>
       <p class="hint">Plays through SqueezeDSP: each channel gets its own filters (as an FIR file). Only players with
         a correction go through SqueezeDSP; the others, and DSD on every player, stay native.</p>
     </div>

@@ -10,7 +10,7 @@
 	var GRID_PER_OCT = 48;
 
 	var $ = function (id) { return document.getElementById(id); };
-	var state = { status: null, cal: null, cache: {}, sweeps: {}, busy: false, poll: null, queue: [], fit: {} };
+	var state = { status: null, cal: null, cache: {}, sweeps: {}, busy: false, poll: null, queue: [], fit: {}, manual: {}, failed: {} };
 
 	// ---------- server ----------
 
@@ -250,23 +250,30 @@
 
 	function css(v) { return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); }
 
-	function draw(curves, modes) {
-		var cv = $('graph'), dpr = window.devicePixelRatio || 1;
-		var W = cv.clientWidth, H = Math.round(Math.min(420, Math.max(260, W * 0.5)));
-		cv.style.height = H + 'px';
-		cv.width = W * dpr; cv.height = H * dpr;
-		var g = cv.getContext('2d');
-		g.setTransform(dpr, 0, 0, dpr, 0, 0);
-		g.clearRect(0, 0, W, H);
-		var L = 40, R = 10, T = 10, B = 24, pw = W - L - R, ph = H - T - B;
-		var yMin = -30, yMax = 15;
+	// y range (5 dB steps) that holds the curves with some room
+	function yRange(curves, lo, hi) {
+		var yMin = lo, yMax = hi;
 		curves.forEach(function (c) {
 			for (var j = 0; j < c.db.length; j++) {
 				if (c.db[j] > yMax - 3) yMax = Math.ceil((c.db[j] + 3) / 5) * 5;
 				if (c.db[j] < yMin + 3) yMin = Math.floor((c.db[j] - 3) / 5) * 5;
 			}
 		});
-		yMin = Math.max(yMin, -60); yMax = Math.min(yMax, 40);
+		return [Math.max(yMin, -60), Math.min(yMax, 40)];
+	}
+
+	// draws on o.cv (default: the main graph); returns the scales, for the EQ editor's handles
+	function draw(curves, modes, o) {
+		o = o || {};
+		var cv = o.cv || $('graph'), dpr = window.devicePixelRatio || 1;
+		var W = cv.clientWidth, H = o.h || Math.round(Math.min(420, Math.max(260, W * 0.5)));
+		cv.style.height = H + 'px';
+		cv.width = W * dpr; cv.height = H * dpr;
+		var g = cv.getContext('2d');
+		g.setTransform(dpr, 0, 0, dpr, 0, 0);
+		g.clearRect(0, 0, W, H);
+		var L = 40, R = 10, T = 10, B = 24, pw = W - L - R, ph = H - T - B;
+		var yr = o.y || yRange(curves, -30, 15), yMin = yr[0], yMax = yr[1];
 		var lx = function (f) { return L + pw * Math.log(f / F_MIN) / Math.log(F_MAX / F_MIN); };
 		var ly = function (d) { return T + ph * (yMax - d) / (yMax - yMin); };
 		g.font = '11px system-ui, sans-serif';
@@ -316,6 +323,11 @@
 		g.restore();
 		g.setLineDash([]);
 		g.globalAlpha = 1;
+		return {
+			g: g, L: L, T: T, pw: pw, ph: ph, lx: lx, ly: ly,
+			fx: function (x) { return F_MIN * Math.pow(F_MAX / F_MIN, (x - L) / pw); },
+			dy: function (y) { return yMax - (y - T) * (yMax - yMin) / ph; }
+		};
 	}
 
 	// ---------- correction (F2) ----------
@@ -330,7 +342,9 @@
 	function corrSave() {
 		var r = curRoom();
 		if (!r) return;
-		try { localStorage.setItem('roomeq.corr.' + r.id, JSON.stringify(corrOpts())); } catch (e) { /* private mode */ }
+		var o = corrOpts();
+		o.manual = state.manual;
+		try { localStorage.setItem('roomeq.corr.' + r.id, JSON.stringify(o)); } catch (e) { /* private mode */ }
 	}
 
 	function corrLoad() {
@@ -341,6 +355,8 @@
 		o = o || { target: 'harman', fmax: 500, maxBoost: 0, count: 8 };
 		$('target').value = o.target; $('fmax').value = String(o.fmax);
 		$('boost').value = String(o.maxBoost); $('count').value = String(o.count);
+		state.manual = o.manual || {};
+		state.prevOpts = corrOpts();
 	}
 
 	// fit per channel, remembered until the measurements or the settings change
@@ -350,20 +366,163 @@
 			var list = byCh[ch];
 			if (!list.length) return;
 			var key = JSON.stringify([o, list.map(function (m) { return m.id; }), !!state.cal, off.toFixed(2)]);
-			if (state.fit[ch] && state.fit[ch].key === key) { out.ch[ch] = state.fit[ch]; return; }
-			var a = new Float64Array(GRID.length);
-			list.forEach(function (m) {
-				var p = smoothed(state.cache[m.id].sp, FIT_FRAC, !calibratedMic(m));
-				for (var j = 0; j < a.length; j++) a[j] += p[j] / list.length;
-			});
-			for (var j = 0; j < a.length; j++) a[j] = 10 * Math.log10(a[j] + 1e-30) - off;
-			var r = PEQ.fit(a, tgt, GRID, { fmax: o.fmax, maxBoost: o.maxBoost, count: o.count });
-			r.key = key;
-			r.preamp = Math.max(0, Math.max.apply(null, Array.prototype.slice.call(r.db)));
-			state.fit[ch] = r;
-			out.ch[ch] = r;
+			var r = state.fit[ch];
+			if (!r || r.key !== key) {
+				var a = new Float64Array(GRID.length);
+				list.forEach(function (m) {
+					var p = smoothed(state.cache[m.id].sp, FIT_FRAC, !calibratedMic(m));
+					for (var j = 0; j < a.length; j++) a[j] += p[j] / list.length;
+				});
+				for (var j = 0; j < a.length; j++) a[j] = 10 * Math.log10(a[j] + 1e-30) - off;
+				r = PEQ.fit(a, tgt, GRID, { fmax: o.fmax, maxBoost: o.maxBoost, count: o.count });
+				r.key = key;
+				r.meas = a;
+				state.fit[ch] = r;
+			}
+			// filters edited by hand take the place of the fit
+			var man = state.manual && state.manual[ch];
+			var c = man ? { filters: man, db: PEQ.response(man, GRID), manual: true } : { filters: r.filters, db: r.db };
+			c.meas = r.meas;
+			c.preamp = Math.max(0, Math.max.apply(null, Array.prototype.slice.call(c.db)));
+			out.ch[ch] = c;
 		});
 		return out;
+	}
+
+	// ---------- EQ editor: drag the filters of each channel ----------
+
+	var EDIT_H = 260, G_MIN = -20, G_MAX = 10, Q_MIN = 0.3, Q_MAX = 10;
+	var edit = { ch: null, i: -1, geo: {} };
+
+	function clampN(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+	// the filters of a channel as an own list, so they can be changed (the fit's list stays as it was)
+	function manualOf(ch) {
+		if (!state.manual[ch]) {
+			var c = state.lastCorr && state.lastCorr.ch[ch];
+			state.manual[ch] = (c ? c.filters : []).map(function (p) { return { f: p.f, g: p.g, q: p.q }; });
+		}
+		return state.manual[ch];
+	}
+
+	function tidy(list) {
+		list.forEach(function (p) {
+			p.f = Math.round(clampN(p.f, F_MIN, F_MAX) * 10) / 10;
+			p.g = Math.round(clampN(p.g, G_MIN, G_MAX) * 10) / 10;
+			p.q = Math.round(clampN(p.q, Q_MIN, Q_MAX) * 100) / 100;
+		});
+	}
+
+	// an edit is done (not every step of a drag): keep it, and send it to the player if asked
+	function edited(sort) {
+		['L', 'R'].forEach(function (ch) {
+			if (!state.manual[ch]) return;
+			tidy(state.manual[ch]);
+			if (sort) state.manual[ch].sort(function (a, b) { return a.f - b.f; });
+		});
+		corrSave();
+		render();
+		if ($('dsp-live').checked && !$('dsp-live').disabled) {
+			clearTimeout(state.liveT);
+			state.liveT = setTimeout(function () { dspApply(true); }, 700);
+		}
+	}
+
+	function drawEditor(ch, c, tgt) {
+		var cv = $('peqc-' + ch);
+		if (!cv || !cv.clientWidth) return;
+		var color = css(ch === 'L' ? '--left' : '--right');
+		var corrected = new Float64Array(c.meas.length);
+		for (var j = 0; j < corrected.length; j++) corrected[j] = c.meas[j] + c.db[j];
+		// the scale follows the measurement and the target only, so it stays put while a filter is dragged
+		var y = yRange([{ db: c.meas }, { db: tgt }], -20, 15);
+		var geo = draw([
+			{ db: tgt, color: css('--fg'), alpha: 0.6, width: 1.2, dash: [6, 4] },
+			{ db: c.meas, color: color, alpha: 0.4, width: 1.2 },
+			{ db: c.db, color: css('--eq'), alpha: 0.9, width: 1.5 },
+			{ db: corrected, color: color, alpha: 1, width: 2.2 }
+		], null, { cv: cv, h: EDIT_H, y: y });
+		var g = geo.g;
+		g.save();
+		g.strokeStyle = css('--axis'); g.globalAlpha = 0.6; g.setLineDash([2, 3]);
+		var y0 = Math.round(geo.ly(0)) + 0.5;
+		g.beginPath(); g.moveTo(geo.L, y0); g.lineTo(geo.L + geo.pw, y0); g.stroke();
+		g.restore();
+		c.filters.forEach(function (p, i) {
+			var x = geo.lx(p.f), yy = geo.ly(p.g), on = edit.ch === ch && edit.i === i;
+			g.beginPath(); g.arc(x, yy, on ? 10 : 8, 0, 2 * Math.PI);
+			g.fillStyle = css('--eq'); g.globalAlpha = on ? 1 : 0.85; g.fill();
+			g.globalAlpha = 1; g.lineWidth = 1.5; g.strokeStyle = css('--card'); g.stroke();
+			g.fillStyle = '#fff'; g.font = 'bold 10px system-ui, sans-serif'; g.textAlign = 'center';
+			g.fillText(String(i + 1), x, yy + 3.5);
+		});
+		geo.filters = c.filters;
+		edit.geo[ch] = geo;
+	}
+
+	function hit(ch, e) {
+		var geo = edit.geo[ch], r = e.target.getBoundingClientRect();
+		var x = e.clientX - r.left, y = e.clientY - r.top, best = -1, bd = 16 * 16;
+		(geo ? geo.filters : []).forEach(function (p, i) {
+			var dx = geo.lx(p.f) - x, dy = geo.ly(p.g) - y, d = dx * dx + dy * dy;
+			if (d < bd) { bd = d; best = i; }
+		});
+		return { i: best, x: x, y: y, geo: geo };
+	}
+
+	function editorEvents(cv) {
+		var ch = cv.dataset.ch, raf = 0;
+		cv.addEventListener('pointerdown', function (e) {
+			var h = hit(ch, e);
+			if (h.i < 0) return;
+			e.preventDefault();
+			cv.setPointerCapture(e.pointerId);
+			manualOf(ch);
+			edit.ch = ch; edit.i = h.i;
+			render();
+		});
+		cv.addEventListener('pointermove', function (e) {
+			if (edit.ch !== ch || edit.i < 0 || !cv.hasPointerCapture(e.pointerId)) {
+				cv.style.cursor = hit(ch, e).i >= 0 ? 'grab' : 'crosshair';
+				return;
+			}
+			var h = hit(ch, e), p = state.manual[ch][edit.i];
+			p.f = clampN(h.geo.fx(h.x), F_MIN, F_MAX);
+			p.g = clampN(h.geo.dy(h.y), G_MIN, G_MAX);
+			tidy([p]);
+			if (!raf) raf = requestAnimationFrame(function () { raf = 0; render(); });
+		});
+		var up = function (e) {
+			if (edit.ch !== ch || !cv.hasPointerCapture(e.pointerId)) return;
+			cv.releasePointerCapture(e.pointerId);
+			edit.ch = null; edit.i = -1;
+			edited(true);
+		};
+		cv.addEventListener('pointerup', up);
+		cv.addEventListener('pointercancel', up);
+		cv.addEventListener('wheel', function (e) {
+			var h = hit(ch, e);
+			if (h.i < 0) return;
+			e.preventDefault();
+			var p = manualOf(ch)[h.i];
+			p.q = clampN(p.q * (e.deltaY < 0 ? 1.1 : 1 / 1.1), Q_MIN, Q_MAX);
+			tidy([p]);
+			render();
+			clearTimeout(state.wheelT);
+			state.wheelT = setTimeout(function () { edited(false); }, 400);
+		}, { passive: false });
+		cv.addEventListener('dblclick', function (e) {
+			var h = hit(ch, e), list = manualOf(ch);
+			if (h.i >= 0) { list.splice(h.i, 1); edited(true); return; }
+			if (!h.geo) return;
+			// a new filter where the double click was, sized toward the target there
+			var f = h.geo.fx(h.x), c = state.lastCorr.ch[ch], j = 0;
+			while (j < GRID.length - 1 && GRID[j] < f) j++;
+			var gap = state.lastCorr.target[j] - (c.meas[j] + c.db[j]);
+			// a dip is not filled at once: the new filter starts at most at +3 dB
+			list.push({ f: f, g: clampN(Math.abs(gap) >= 0.5 ? gap : h.geo.dy(h.y), -12, 3), q: 2 });
+			edited(true);
+		});
 	}
 
 	function copyText(t) {
@@ -375,21 +534,65 @@
 		return Promise.resolve();
 	}
 
+	function peqRow(ch, p, i) {
+		var inp = function (k, v, step, min, max) {
+			return '<input type="number" data-ch="' + ch + '" data-i="' + i + '" data-k="' + k + '" value="' + v
+				+ '" step="' + step + '" min="' + min + '" max="' + max + '" aria-label="' + k + '">';
+		};
+		return '<tr><td>' + (i + 1) + '</td><td>' + inp('f', p.f.toFixed(1), 0.1, F_MIN, F_MAX) + ' Hz</td><td>'
+			+ inp('g', p.g.toFixed(1), 0.1, G_MIN, G_MAX) + ' dB</td><td>' + inp('q', p.q.toFixed(2), 0.01, Q_MIN, Q_MAX)
+			+ '</td><td><button class="x" data-del="' + ch + '" data-i="' + i + '" title="Remove this filter" aria-label="Remove">&times;</button></td></tr>';
+	}
+
+	// The table is built again only when its shape changes (channels, number of filters, edited or not);
+	// otherwise the values are put into the cells that are there, so nothing jumps while a filter is dragged.
 	function renderPeq(corr) {
-		var html = ['L', 'R'].filter(function (ch) { return corr && corr.ch[ch]; }).map(function (ch) {
-			var r = corr.ch[ch], color = css(ch === 'L' ? '--left' : '--right');
-			var rows = r.filters.map(function (p, i) {
-				return '<tr><td>' + (i + 1) + '</td><td>' + p.f.toFixed(1) + ' Hz</td><td>' + (p.g > 0 ? '+' : '') + p.g.toFixed(1)
-					+ ' dB</td><td>' + p.q.toFixed(2) + '</td></tr>';
-			}).join('') || '<tr><td colspan="4" class="muted">Nothing to correct: within 1 dB of the target.</td></tr>';
-			return '<div class="peq-ch"><div class="row between"><b style="color:' + color + '">' + (ch === 'L' ? 'Left' : 'Right')
-				+ '</b><button data-copy="' + ch + '"' + (r.filters.length ? '' : ' disabled') + '>Copy (REW format)</button></div>'
-				+ '<table class="list"><thead><tr><th>#</th><th>Frequency</th><th>Gain</th><th>Q</th></tr></thead><tbody>' + rows + '</tbody></table>'
-				+ (r.preamp > 0.05 ? '<div class="muted">Needs a preamp of -' + r.preamp.toFixed(1) + ' dB (no clipping on the boosts).</div>' : '')
-				+ '</div>';
-		}).join('');
-		$('peq').innerHTML = html || '<p class="muted">No measurements selected.</p>';
 		state.lastCorr = corr;
+		var chs = ['L', 'R'].filter(function (ch) { return corr && corr.ch[ch]; });
+		var shape = chs.map(function (ch) { return ch + corr.ch[ch].filters.length; }).join();
+		var box = $('peq');
+		if (!chs.length) { box.innerHTML = '<p class="muted">No measurements selected.</p>'; state.peqShape = ''; return; }
+		if (shape !== state.peqShape) {
+			state.peqShape = shape;
+			box.innerHTML = chs.map(function (ch) {
+				var r = corr.ch[ch], color = css(ch === 'L' ? '--left' : '--right');
+				var rows = r.filters.map(function (p, i) { return peqRow(ch, p, i); }).join('')
+					|| '<tr><td colspan="5" class="muted">No filters: within 1 dB of the target.</td></tr>';
+				return '<div class="peq-ch"><div class="row between"><span><b style="color:' + color + '">' + (ch === 'L' ? 'Left' : 'Right')
+					+ '</b> <span class="muted" id="kind-' + ch + '"></span></span><span class="row">'
+					+ '<button data-reset="' + ch + '" id="reset-' + ch + '" title="Go back to the automatic fit">Reset</button>'
+					+ '<button data-copy="' + ch + '"' + (r.filters.length ? '' : ' disabled') + '>Copy (REW)</button></span></div>'
+					+ '<canvas class="peqc" id="peqc-' + ch + '" data-ch="' + ch + '"></canvas>'
+					+ '<div class="scroll-x"><table class="list peqt"><colgroup><col class="c-n"><col class="c-f"><col class="c-g"><col class="c-q"><col class="c-x"></colgroup>'
+					+ '<thead><tr><th>#</th><th>Frequency</th><th>Gain</th><th>Q</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>'
+					+ '<div class="row"><button data-add="' + ch + '">Add filter</button><span class="muted" id="pre-' + ch + '"></span></div>'
+					+ '</div>';
+			}).join('');
+			box.querySelectorAll('canvas.peqc').forEach(editorEvents);
+		} else {
+			chs.forEach(function (ch) {
+				corr.ch[ch].filters.forEach(function (p, i) {
+					['f', 'g', 'q'].forEach(function (k) {
+						var el = box.querySelector('input[data-ch="' + ch + '"][data-i="' + i + '"][data-k="' + k + '"]');
+						if (el && el !== document.activeElement) el.value = p[k].toFixed(k === 'f' || k === 'g' ? 1 : 2);
+					});
+				});
+			});
+		}
+		chs.forEach(function (ch) {
+			var r = corr.ch[ch];
+			$('kind-' + ch).textContent = r.manual ? 'edited by hand' : 'automatic fit';
+			$('reset-' + ch).hidden = !r.manual;
+			$('pre-' + ch).textContent = r.preamp > 0.05 ? 'Needs a preamp of -' + r.preamp.toFixed(1) + ' dB (no clipping on the boosts).' : '';
+			drawEditor(ch, r, corr.target);
+		});
+	}
+
+	// while recordings are still being analyzed, a spinner stands in for the correction (no half results)
+	function renderWait(done, total) {
+		state.peqShape = '';
+		$('peq').innerHTML = '<div class="wait"><span class="spin"></span><span class="muted">Analyzing measurements ('
+			+ done + ' of ' + total + ')...</span></div>';
 	}
 
 	function render() {
@@ -416,8 +619,15 @@
 		corrLoad();
 		var selCh = { L: [], R: [] };
 		sel.forEach(function (m) { selCh[m.channel].push(m); });
-		var corr = refN ? corrections(selCh, off) : null, showC = corr && $('showcorr').checked;
-		renderPeq(corr);
+		var want = roomMs().filter(function (m) { return state.checked[m.id] !== false && !state.failed[m.id]; });
+		var ready = want.filter(function (m) { return state.cache[m.id]; }).length;
+		var corr = null;
+		if (ready < want.length) renderWait(ready, want.length);
+		else {
+			corr = refN ? corrections(selCh, off) : null;
+			renderPeq(corr);
+		}
+		var showC = corr && $('showcorr').checked;
 		['L', 'R'].forEach(function (ch) {
 			if (byCh[ch].length > 1 && !showC) byCh[ch].forEach(function (p) { curves.push({ db: toDb(p), color: color[ch], alpha: 0.35, width: 1 }); });
 			if (!avg[ch]) return;
@@ -480,7 +690,7 @@
 				analyze(m).then(function (r) {
 					if (r.peakDb > -1) msg('Recording ' + fmtTime(m.id) + ' clipped (peak ' + r.peakDb.toFixed(1) + ' dBFS). Lower the level.', 'warn');
 					else if (r.peakDb < -40) msg('Recording ' + fmtTime(m.id) + ' is very quiet (peak ' + r.peakDb.toFixed(1) + ' dBFS). Raise the level or the amplifier.', 'warn');
-				}).catch(function (e) { msg('Analysis of ' + m.id + ' failed: ' + e.message, 'err'); })
+				}).catch(function (e) { state.failed[m.id] = true; msg('Analysis of ' + m.id + ' failed: ' + e.message, 'err'); })
 					.then(function () { renderList(); render(); next(); });
 			}, 10);
 		};
@@ -658,6 +868,7 @@
 		$('dsp-apply').textContent = 'Apply to ' + name;
 		var p = (d.players || []).filter(function (x) { return x.id === id; })[0];
 		$('dsp-off').disabled = !(p && p.eq);
+		$('dsp-live').disabled = !(p && p.eq);
 		var t = 'Not corrected: plays natively.';
 		if (p && p.eq) {
 			t = 'Correction on' + (p.time ? ' since ' + new Date(p.time * 1000).toLocaleString() : '')
@@ -667,15 +878,20 @@
 		$('dsp-state').textContent = t;
 	}
 
-	function dspApply() {
+	// quiet: sent while editing ("Send edits to the player"), so no message on success
+	function dspApply(quiet) {
+		quiet = quiet === true;
 		var corr = state.lastCorr, player = $('player').value;
 		if (!corr || !player) return;
+		if (state.applying) { state.applyAgain = true; return; }
+		state.applying = true;
 		var irs = ['L', 'R'].map(function (ch) { return PEQ.impulse(corr.ch[ch] ? corr.ch[ch].filters : [], FIR_N); });
 		var pre = Math.max(corr.ch.L ? corr.ch.L.preamp : 0, corr.ch.R ? corr.ch.R.preamp : 0);
 		pre = pre > 0 ? -Math.ceil(pre * 10) / 10 : 0;
 		var r = curRoom() || {}, o = corrOpts();
 		var info = {
-			room: r.name, target: PEQ.TARGETS[o.target].name, fmax: o.fmax, boost: o.maxBoost,
+			room: r.name, fmax: o.fmax, boost: o.maxBoost,
+			target: PEQ.TARGETS[o.target].name + ((corr.ch.L && corr.ch.L.manual) || (corr.ch.R && corr.ch.R.manual) ? ' (edited by hand)' : ''),
 			left: corr.ch.L ? PEQ.rewText(corr.ch.L.filters) : '', right: corr.ch.R ? PEQ.rewText(corr.ch.R.filters) : ''
 		};
 		var infoB64 = btoa(unescape(encodeURIComponent(JSON.stringify(info))));
@@ -683,9 +899,15 @@
 		rpc(player, ['roomeq', 'dspapply', 'wav:' + b64(wav24stereo(irs[0], irs[1], PEQ.FS)), 'preamp:' + pre, 'info:' + infoB64])
 			.then(function (res) {
 				if (res.error) msg('Could not apply the correction: ' + res.error, 'err');
-				else msg('Correction applied. A track that is playing picks it up at once; DSD stays native.');
+				else if (!quiet) msg('Correction applied. A track that is playing picks it up at once; DSD stays native.');
 				return dspRefresh();
-			}).then(function () { $('dsp-apply').disabled = false; });
+			}).catch(function (e) { msg('Could not apply the correction: ' + e.message, 'err'); })
+			.then(function () {
+				$('dsp-apply').disabled = false;
+				state.applying = false;
+				// an edit made while this one was on its way goes out now
+				if (state.applyAgain) { state.applyAgain = false; dspApply(true); }
+			});
 	}
 
 	function dspOff() {
@@ -881,14 +1103,39 @@
 	$('device').addEventListener('change', function () { rpc('', ['roomeq', 'device', 'device:' + $('device').value]); });
 	$('smooth').addEventListener('change', render);
 	['target', 'fmax', 'boost', 'count'].forEach(function (id) {
-		$(id).addEventListener('change', function () { corrSave(); render(); });
+		$(id).addEventListener('change', function () {
+			// new settings mean a new fit: filters edited by hand would be lost, so ask first
+			if ((state.manual.L || state.manual.R) && !confirm('Replace the filters you edited by hand with a new automatic fit?')) {
+				var p = state.prevOpts || corrOpts();
+				$('target').value = p.target; $('fmax').value = String(p.fmax);
+				$('boost').value = String(p.maxBoost); $('count').value = String(p.count);
+				return;
+			}
+			state.manual = {};
+			state.prevOpts = corrOpts();
+			corrSave(); render();
+		});
 	});
 	$('showcorr').addEventListener('change', render);
 	$('dsp-apply').addEventListener('click', dspApply);
 	$('dsp-off').addEventListener('click', dspOff);
 	$('player').addEventListener('change', dspShow);
+	$('peq').addEventListener('change', function (e) {
+		var d = e.target.dataset, v = parseFloat(String(e.target.value).replace(',', '.'));
+		if (!d.k || !isFinite(v)) return;
+		var list = manualOf(d.ch);
+		if (list[+d.i]) list[+d.i][d.k] = v;
+		edited(d.k === 'f');
+	});
+	$('peq').addEventListener('keydown', function (e) {
+		if (e.key === 'Enter' && e.target.dataset.k) e.target.blur();
+	});
 	$('peq').addEventListener('click', function (e) {
-		var ch = e.target.dataset.copy, r = ch && state.lastCorr && state.lastCorr.ch[ch];
+		var d = e.target.dataset;
+		if (d.reset) { delete state.manual[d.reset]; edited(false); return; }
+		if (d.add) { manualOf(d.add).push({ f: 100, g: -3, q: 2 }); edited(true); return; }
+		if (d.del) { manualOf(d.del).splice(+d.i, 1); edited(true); return; }
+		var ch = d.copy, r = ch && state.lastCorr && state.lastCorr.ch[ch];
 		if (!r) return;
 		copyText(PEQ.rewText(r.filters)).then(function () {
 			e.target.textContent = 'Copied';
