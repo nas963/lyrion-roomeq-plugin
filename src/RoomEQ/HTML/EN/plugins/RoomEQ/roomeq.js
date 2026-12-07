@@ -449,5 +449,8 @@
 	});
 	window.addEventListener('resize', function () { clearTimeout(state.rs); state.rs = setTimeout(render, 150); });
 
+	// for tests (tests/analysis.test.js)
+	window.RoomEQ = { parseWav: parseWav, impulse: impulse, spectrum: spectrum, smoothed: smoothed, GRID: GRID, state: state };
+
 	loadCal().then(refresh);
 })();
