@@ -144,6 +144,17 @@
     </div>
     <label class="inline"><input id="showcorr" type="checkbox" checked> Show the target and the corrected response on the graph</label>
     <div id="peq" class="peq"></div>
+    <div id="dsp" class="dsp" hidden>
+      <div class="row">
+        <button id="dsp-apply" class="primary">Apply to player</button>
+        <button id="dsp-off">Turn correction off</button>
+        <span id="dsp-state" class="muted"></span>
+      </div>
+      <p class="hint">Plays through SqueezeDSP: each channel gets its own filters (as an FIR file). Only players with
+        a correction go through SqueezeDSP; the others, and DSD on every player, stay native.</p>
+    </div>
+    <p id="dsp-missing" class="hint" hidden>To hear the correction, install the SqueezeDSP plugin (Settings - Manage
+      Plugins). RoomEQ keeps it to the players with a correction.</p>
     <p class="hint">The filters are fitted to the average of the selected measurements of each channel. They cut what
       stands above the target and do not fill dips: a dip comes from the room (a reflection, a mode null), moves
       with the listener and would need a lot of power to fill. Below about 300-500 Hz a room is best corrected;

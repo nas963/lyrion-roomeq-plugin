@@ -621,6 +621,82 @@
 		return new Uint8Array(b);
 	}
 
+	// stereo 24-bit WAV from two channels of the same length
+	function wav24stereo(l, r, rate) {
+		var n = l.length, b = new ArrayBuffer(44 + n * 6), dv = new DataView(b), i, k;
+		var s = function (o, t) { for (var j = 0; j < 4; j++) dv.setUint8(o + j, t.charCodeAt(j)); };
+		s(0, 'RIFF'); dv.setUint32(4, 36 + n * 6, true); s(8, 'WAVE'); s(12, 'fmt ');
+		dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 2, true);
+		dv.setUint32(24, rate, true); dv.setUint32(28, rate * 6, true); dv.setUint16(32, 6, true); dv.setUint16(34, 24, true);
+		s(36, 'data'); dv.setUint32(40, n * 6, true);
+		for (i = 0; i < n; i++) {
+			[l[i], r[i]].forEach(function (x, c) {
+				var v = Math.max(-8388608, Math.min(8388607, Math.round(x * 8388607))), o = 44 + i * 6 + c * 3;
+				dv.setUint8(o, v & 255); dv.setUint8(o + 1, (v >> 8) & 255); dv.setUint8(o + 2, (v >> 16) & 255);
+			});
+		}
+		return new Uint8Array(b);
+	}
+
+	// ---------- SqueezeDSP ----------
+
+	var FIR_N = 32768;    // 0.34 s at 96 kHz: the filters have died out long before
+
+	function dspRefresh() {
+		return rpc('', ['roomeq', 'dsp']).then(function (d) {
+			state.dsp = d;
+			dspShow();
+		});
+	}
+
+	function dspShow() {
+		var d = state.dsp || {}, pl = $('player'), id = pl.value;
+		$('dsp').hidden = !d.installed;
+		$('dsp-missing').hidden = !!d.installed;
+		if (!d.installed) return;
+		var name = pl.options[pl.selectedIndex] ? pl.options[pl.selectedIndex].text : 'player';
+		$('dsp-apply').textContent = 'Apply to ' + name;
+		var p = (d.players || []).filter(function (x) { return x.id === id; })[0];
+		$('dsp-off').disabled = !(p && p.eq);
+		var t = 'Not corrected: plays natively.';
+		if (p && p.eq) {
+			t = 'Correction on' + (p.time ? ' since ' + new Date(p.time * 1000).toLocaleString() : '')
+				+ (p.room ? ', room ' + p.room : '') + (p.target ? ', target ' + p.target : '')
+				+ '. FLAC/PCM: ' + p.flc + ', DSD: ' + p.dsf + '.';
+		}
+		$('dsp-state').textContent = t;
+	}
+
+	function dspApply() {
+		var corr = state.lastCorr, player = $('player').value;
+		if (!corr || !player) return;
+		var irs = ['L', 'R'].map(function (ch) { return PEQ.impulse(corr.ch[ch] ? corr.ch[ch].filters : [], FIR_N); });
+		var pre = Math.max(corr.ch.L ? corr.ch.L.preamp : 0, corr.ch.R ? corr.ch.R.preamp : 0);
+		pre = pre > 0 ? -Math.ceil(pre * 10) / 10 : 0;
+		var r = curRoom() || {}, o = corrOpts();
+		var info = {
+			room: r.name, target: PEQ.TARGETS[o.target].name, fmax: o.fmax, boost: o.maxBoost,
+			left: corr.ch.L ? PEQ.rewText(corr.ch.L.filters) : '', right: corr.ch.R ? PEQ.rewText(corr.ch.R.filters) : ''
+		};
+		var infoB64 = btoa(unescape(encodeURIComponent(JSON.stringify(info))));
+		$('dsp-apply').disabled = true;
+		rpc(player, ['roomeq', 'dspapply', 'wav:' + b64(wav24stereo(irs[0], irs[1], PEQ.FS)), 'preamp:' + pre, 'info:' + infoB64])
+			.then(function (res) {
+				if (res.error) msg('Could not apply the correction: ' + res.error, 'err');
+				else msg('Correction applied. A track that is playing picks it up at once; DSD stays native.');
+				return dspRefresh();
+			}).then(function () { $('dsp-apply').disabled = false; });
+	}
+
+	function dspOff() {
+		var player = $('player').value;
+		rpc(player, ['roomeq', 'dspoff']).then(function (res) {
+			if (res.error) msg('Could not turn the correction off: ' + res.error, 'err');
+			else msg('Correction off: the player plays natively again.');
+			return dspRefresh();
+		});
+	}
+
 	function b64(u8) {
 		var s = '', i;
 		for (i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
@@ -808,6 +884,9 @@
 		$(id).addEventListener('change', function () { corrSave(); render(); });
 	});
 	$('showcorr').addEventListener('change', render);
+	$('dsp-apply').addEventListener('click', dspApply);
+	$('dsp-off').addEventListener('click', dspOff);
+	$('player').addEventListener('change', dspShow);
 	$('peq').addEventListener('click', function (e) {
 		var ch = e.target.dataset.copy, r = ch && state.lastCorr && state.lastCorr.ch[ch];
 		if (!r) return;
@@ -897,5 +976,5 @@
 	// for tests (tests/analysis.test.js)
 	window.RoomEQ = { parseWav: parseWav, impulse: impulse, spectrum: spectrum, smoothed: smoothed, GRID: GRID, state: state };
 
-	loadCal().then(refresh);
+	loadCal().then(refresh).then(dspRefresh);
 })();

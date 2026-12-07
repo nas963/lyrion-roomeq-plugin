@@ -113,7 +113,7 @@ sub measurements {
 
 # before any initPlugin: SqueezeDSP (if installed) must not take over every player when it starts
 sub preinitPlugin {
-	$prefs->init({ dspPlayers => [] });
+	$prefs->init({ dspPlayers => [], dspApplied => {} });
 	Plugins::RoomEQ::DSP::preinit();
 	return;
 }
@@ -134,8 +134,12 @@ sub initPlugin {
 		room    => [ 0, 0, 1, \&_cli_room ],
 		calset  => [ 0, 0, 1, \&_cli_calset ],
 		calget  => [ 0, 1, 1, \&_cli_calget ],
+		dsp     => [ 0, 1, 1, \&_cli_dsp ],
+		dspapply => [ 1, 0, 1, \&_cli_dspapply ],
+		dspoff  => [ 1, 0, 1, \&_cli_dspoff ],
 	);
 	Slim::Control::Request::addDispatch([ 'roomeq', $_ ], $cmd{$_}) for keys %cmd;
+	Plugins::RoomEQ::DSP::started();
 	Plugins::RoomEQ::Web->init(rec_file => \&rec_file, sweep_file => \&sweep_file);
 	$log->info("RoomEQ $VERSION, data in " . data_dir());
 	_start_https();
@@ -473,6 +477,34 @@ sub _cli_calset {
 	print $fh $text;
 	close $fh;
 	_done($request, undef, points => $n);
+}
+
+# roomeq dsp: is SqueezeDSP there, and for each player what a FLAC and a DSF file play through
+sub _cli_dsp {
+	my ($request) = @_;
+	my $s = Plugins::RoomEQ::DSP::summary();
+	_done($request, undef, %$s);
+}
+
+# <player> roomeq dspapply wav:<base64 stereo WAV> preamp:<dB> info:<base64 JSON>
+sub _cli_dspapply {
+	my ($request) = @_;
+	my $client = $request->client or return _done($request, 'no_player');
+	my $wav = MIME::Base64::decode_base64(_param($request, 'wav') // '');
+	return _done($request, 'bad_wav') unless length($wav) > 1000 && substr($wav, 0, 4) eq 'RIFF' && substr($wav, 8, 4) eq 'WAVE';
+	my $pre = _param($request, 'preamp') // 0;
+	return _done($request, 'bad_preamp') unless $pre =~ /^-?\d+(?:\.\d+)?\z/ && $pre <= 0 && $pre >= -24;
+	my $info = eval { _json()->decode(MIME::Base64::decode_base64(_param($request, 'info') // '')) };
+	$info = {} unless ref $info eq 'HASH';
+	my $err = Plugins::RoomEQ::DSP::apply($client, $wav, $pre, $info);
+	_done($request, $err);
+}
+
+# <player> roomeq dspoff
+sub _cli_dspoff {
+	my ($request) = @_;
+	my $client = $request->client or return _done($request, 'no_player');
+	_done($request, Plugins::RoomEQ::DSP::off($client));
 }
 
 sub _cli_calget {

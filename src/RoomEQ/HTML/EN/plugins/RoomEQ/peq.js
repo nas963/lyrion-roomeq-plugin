@@ -184,6 +184,27 @@
 		return { filters: out, db: response(out, grid) };
 	}
 
+	// Impulse response of the filters in a row (RBJ peaking biquads at FS), n samples, the end faded out.
+	// It is exactly the PEQ, so a player that convolves it sounds as with the filters themselves.
+	function impulse(filters, n) {
+		var h = new Float64Array(n);
+		h[0] = 1;
+		filters.forEach(function (p) {
+			var A = Math.pow(10, p.g / 40), w0 = 2 * Math.PI * p.f / FS, al = Math.sin(w0) / (2 * p.q), c = Math.cos(w0);
+			var a0 = 1 + al / A;
+			var b0 = (1 + al * A) / a0, b1 = -2 * c / a0, b2 = (1 - al * A) / a0, a1 = -2 * c / a0, a2 = (1 - al / A) / a0;
+			var x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+			for (var i = 0; i < n; i++) {
+				var x = h[i], y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+				x2 = x1; x1 = x; y2 = y1; y1 = y;
+				h[i] = y;
+			}
+		});
+		var fade = Math.floor(n / 10);
+		for (var i = 0; i < fade; i++) h[n - fade + i] *= 0.5 * (1 + Math.cos(Math.PI * i / fade));
+		return h;
+	}
+
 	// REW "filter settings" text, which SqueezeDSP (and most EQ software) can import
 	function rewText(filters) {
 		return filters.map(function (p, i) {
@@ -191,7 +212,7 @@
 		}).join('\n');
 	}
 
-	var api = { TARGETS: TARGETS, target: target, fit: fit, response: response, peakDb: peakDb, rewText: rewText };
+	var api = { TARGETS: TARGETS, FS: FS, target: target, fit: fit, response: response, peakDb: peakDb, impulse: impulse, rewText: rewText };
 	if (typeof module === 'object' && module.exports) module.exports = api;
 	else root.RoomEQPeq = api;
 })(this);
