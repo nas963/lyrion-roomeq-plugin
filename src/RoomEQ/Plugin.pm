@@ -89,7 +89,7 @@ sub measurements {
 sub initPlugin {
 	my $class = shift;
 	$class->SUPER::initPlugin(@_);
-	$prefs->init({ device => '', level => 20 });
+	$prefs->init({ device => '', level => 20, room => '', modes => 1 });
 
 	my %cmd = (
 		status => [ 0, 1, 1, \&_cli_status ],
@@ -97,6 +97,7 @@ sub initPlugin {
 		stop    => [ 0, 0, 1, \&_cli_stop ],
 		delete  => [ 0, 0, 1, \&_cli_delete ],
 		device  => [ 0, 0, 1, \&_cli_device ],
+		room    => [ 0, 0, 1, \&_cli_room ],
 		calset  => [ 0, 0, 1, \&_cli_calset ],
 		calget  => [ 0, 1, 1, \&_cli_calget ],
 	);
@@ -146,6 +147,8 @@ sub _cli_status {
 		players      => \@players,
 		measurements => measurements(),
 		calibrated   => (-s cal_file()) ? 1 : 0,
+		room         => $prefs->get('room'),
+		modes        => $prefs->get('modes') ? 1 : 0,
 		version      => $VERSION,
 	);
 }
@@ -156,6 +159,22 @@ sub _cli_device {
 	return _done($request, 'bad_device') unless $d eq '' || $d =~ /^hw:CARD=[\w-]+,DEV=\d+\z/;
 	$prefs->set('device', $d);
 	_done($request);
+}
+
+# Room size in meters "LxWxH" (length x width x height), each 1..50; empty clears it. modes:0|1 shows markers.
+sub _cli_room {
+	my ($request) = @_;
+	my $dims = _param($request, 'dims');
+	if (defined $dims) {
+		$dims =~ tr/,/./;
+		my @d = split /x/i, $dims;
+		return _done($request, 'bad_room')
+			unless $dims eq '-' || (@d == 3 && !grep { !/^\d+(?:\.\d+)?\z/ || $_ < 1 || $_ > 50 } @d);
+		$prefs->set('room', $dims eq '-' ? '' : join('x', map { $_ + 0 } @d));
+	}
+	my $modes = _param($request, 'modes');
+	$prefs->set('modes', $modes ? 1 : 0) if defined $modes;
+	_done($request, undef, room => $prefs->get('room'));
 }
 
 sub _cli_measure {

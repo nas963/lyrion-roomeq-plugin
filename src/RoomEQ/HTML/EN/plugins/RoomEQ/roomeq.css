@@ -2,12 +2,14 @@
 	--bg: #f4f5f7; --card: #fff; --fg: #1d2026; --muted: #6b7280; --line: #d9dce1;
 	--accent: #2f6fde; --warn: #b45309; --err: #b91c1c;
 	--grid: #e3e5e9; --axis: #6b7280; --left: #2f6fde; --right: #d23f3f;
+	--mode-l: #7c3aed; --mode-w: #0f9d76; --mode-h: #c2770c; --mode-t: #8a8f98;
 }
 @media (prefers-color-scheme: dark) {
 	:root {
 		--bg: #15171b; --card: #1f2228; --fg: #e6e8eb; --muted: #9aa1ab; --line: #343842;
 		--accent: #6a9cf5; --warn: #f0a050; --err: #f07070;
 		--grid: #2c3038; --axis: #9aa1ab; --left: #6a9cf5; --right: #f07070;
+		--mode-l: #b48cf7; --mode-w: #3fd1a5; --mode-h: #f0b04a; --mode-t: #8a8f98;
 	}
 }
 * { box-sizing: border-box; }
@@ -40,6 +42,8 @@ button:disabled { opacity: .5; cursor: default; }
 canvas { width: 100%; display: block; }
 .legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--muted); margin-top: 6px; }
 .legend i { display: inline-block; width: 18px; height: 3px; vertical-align: middle; margin-right: 6px; }
+.room { margin-top: 10px; }
+.room input[type=number] { width: 80px; }
 .list { width: 100%; border-collapse: collapse; font-size: 14px; }
 .list th { text-align: left; color: var(--muted); font-weight: normal; font-size: 12px; }
 .list th, .list td { padding: 5px 6px; border-bottom: 1px solid var(--line); }

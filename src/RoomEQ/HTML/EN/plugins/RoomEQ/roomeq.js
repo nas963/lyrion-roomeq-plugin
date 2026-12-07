@@ -219,11 +219,35 @@
 		});
 	}
 
+	// ---------- room modes ----------
+
+	var SOUND = 343, MODE_MAX = 200;    // above about 200 Hz a home room no longer acts as separate modes
+
+	// Axial modes of each dimension (orders 1..) and the first tangential modes, below MODE_MAX Hz.
+	function roomModes(d) {
+		var out = [], names = ['L', 'W', 'H'], i, n;
+		for (i = 0; i < 3; i++) {
+			for (n = 1; n * SOUND / (2 * d[i]) <= MODE_MAX; n++) {
+				out.push({ f: n * SOUND / (2 * d[i]), kind: names[i], label: names[i] + n });
+			}
+		}
+		[[0, 1], [0, 2], [1, 2]].forEach(function (p) {
+			var f = SOUND / 2 * Math.sqrt(1 / (d[p[0]] * d[p[0]]) + 1 / (d[p[1]] * d[p[1]]));
+			if (f <= MODE_MAX) out.push({ f: f, kind: 'T', label: names[p[0]] + names[p[1]] });
+		});
+		return out.sort(function (a, b) { return a.f - b.f; });
+	}
+
+	function roomDims() {
+		var d = [+$('room-l').value, +$('room-w').value, +$('room-h').value];
+		return d.every(function (x) { return x >= 1 && x <= 50; }) ? d : null;
+	}
+
 	// ---------- graph ----------
 
 	function css(v) { return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); }
 
-	function draw(curves) {
+	function draw(curves, modes) {
 		var cv = $('graph'), dpr = window.devicePixelRatio || 1;
 		var W = cv.clientWidth, H = Math.round(Math.min(420, Math.max(260, W * 0.5)));
 		cv.style.height = H + 'px';
@@ -259,6 +283,21 @@
 			g.textAlign = 'right';
 			g.fillText(String(d), L - 6, y + 4);
 		}
+		// room modes: dashed lines, labels staggered in three rows so close ones do not overlap
+		(modes || []).forEach(function (m, i) {
+			var x = Math.round(lx(m.f)) + 0.5, col = css('--mode-' + m.kind.toLowerCase());
+			g.save();
+			g.strokeStyle = col; g.fillStyle = col;
+			g.globalAlpha = m.kind === 'T' ? 0.45 : 0.75;
+			g.setLineDash(m.kind === 'T' ? [2, 4] : [5, 4]);
+			g.beginPath(); g.moveTo(x, T + 14 + (i % 3) * 11); g.lineTo(x, T + ph); g.stroke();
+			g.setLineDash([]);
+			g.globalAlpha = 1;
+			g.textAlign = 'center';
+			g.font = '10px system-ui, sans-serif';
+			g.fillText(m.label, x, T + 10 + (i % 3) * 11);
+			g.restore();
+		});
 		g.save();
 		g.beginPath(); g.rect(L, T, pw, ph); g.clip();
 		curves.forEach(function (c) {
@@ -299,12 +338,18 @@
 			if (byCh[ch].length > 1) byCh[ch].forEach(function (p) { curves.push({ db: toDb(p), color: color[ch], alpha: 0.35, width: 1 }); });
 			if (avg[ch]) curves.push({ db: toDb(avg[ch]), color: color[ch], alpha: 1, width: 2.2 });
 		});
-		draw(curves);
+		var dims = roomDims(), modes = dims && $('modes').checked ? roomModes(dims) : null;
+		draw(curves, modes);
 		var leg = [];
 		['L', 'R'].forEach(function (ch) {
 			if (avg[ch]) leg.push('<span><i style="background:' + color[ch] + '"></i>' + (ch === 'L' ? 'Left' : 'Right')
 				+ (byCh[ch].length > 1 ? ' (average of ' + byCh[ch].length + ', thin: positions)' : '') + '</span>');
 		});
+		if (modes) {
+			leg.push('<span>Room modes: <b style="color:' + css('--mode-l') + '">L</b> length, <b style="color:' + css('--mode-w')
+				+ '">W</b> width, <b style="color:' + css('--mode-h') + '">H</b> height (axial, order 1, 2...), '
+				+ '<b style="color:' + css('--mode-t') + '">LW LH WH</b> first tangential</span>');
+		}
 		leg.push('<span>0 dB = mean of 200 Hz - 2 kHz' + (state.cal ? '' : ', no mic calibration') + '</span>');
 		$('legend').innerHTML = leg.join('');
 	}
@@ -359,6 +404,13 @@
 			|| '<option value="">(none)</option>';
 		if (st.device) ds.value = st.device;
 		if (!state.levelSet && st.level) { $('level').value = -st.level; state.levelSet = true; }
+		if (!state.roomSet) {
+			var rd = String(st.room || '').split('x');
+			if (rd.length === 3) { $('room-l').value = rd[0]; $('room-w').value = rd[1]; $('room-h').value = rd[2]; }
+			$('modes').checked = st.modes !== 0;
+			state.roomSet = true;
+			render();
+		}
 		$('calstate').textContent = st.calibrated ? (state.calInfo || 'Calibration loaded.') : 'No calibration file loaded.';
 		$('calstate').className = st.calibrated ? 'ok' : 'muted';
 		var running = st.state === 'measuring';
@@ -428,6 +480,17 @@
 	$('stop').addEventListener('click', function () { state.queue = []; rpc('', ['roomeq', 'stop']).then(refresh); });
 	$('device').addEventListener('change', function () { rpc('', ['roomeq', 'device', 'device:' + $('device').value]); });
 	$('smooth').addEventListener('change', render);
+	['room-l', 'room-w', 'room-h'].forEach(function (id) {
+		$(id).addEventListener('change', function () {
+			var d = roomDims();
+			if (d) rpc('', ['roomeq', 'room', 'dims:' + d.join('x')]);
+			render();
+		});
+	});
+	$('modes').addEventListener('change', function () {
+		rpc('', ['roomeq', 'room', 'modes:' + ($('modes').checked ? 1 : 0)]);
+		render();
+	});
 	$('list').addEventListener('change', function (e) {
 		if (e.target.dataset.id) { state.checked[e.target.dataset.id] = e.target.checked; render(); }
 	});
