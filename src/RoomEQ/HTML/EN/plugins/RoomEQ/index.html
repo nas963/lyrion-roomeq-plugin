@@ -31,15 +31,21 @@
       <span class="muted">x</span>
       <input id="room-h" type="number" min="1" max="50" step="0.1" placeholder="height" aria-label="Room height (m)">
     </div>
-    <p class="hint">Each room keeps its own measurements, size and player. The microphone must be plugged
-      into this server, so for another room move the server (or a second server) there.</p>
+    <p class="hint">Each room keeps its own measurements, size and player. In another room, measure with the
+      microphone on a phone or laptop ("Record with: Microphone on this device").</p>
   </section>
 
   <section class="card">
     <h2>Measure</h2>
     <div class="grid">
       <label>Player <select id="player"></select></label>
-      <label>Microphone <select id="device"></select></label>
+      <label>Record with
+        <select id="recwith">
+          <option value="server">Microphone on the server</option>
+          <option value="local">Microphone on this device</option>
+        </select>
+      </label>
+      <label id="device-wrap">Server microphone <select id="device"></select></label>
       <label>Level (dBFS) <input id="level" type="number" min="-60" max="-3" step="1" value="-20"></label>
       <label>Channel
         <select id="channel">
@@ -106,7 +112,7 @@
       <button id="delete">Delete selected</button>
     </div>
     <table class="list">
-      <thead><tr><th></th><th>Time</th><th>Ch</th><th>Position</th><th>Level</th><th>Peak</th><th>Player</th></tr></thead>
+      <thead><tr><th></th><th>Time</th><th>Ch</th><th>Position</th><th>Level</th><th>Peak</th><th>Microphone</th><th>Player</th></tr></thead>
       <tbody id="list"></tbody>
     </table>
   </section>

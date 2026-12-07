@@ -51,4 +51,4 @@ canvas { width: 100%; display: block; }
 .list th { text-align: left; color: var(--muted); font-weight: normal; font-size: 12px; }
 .list th, .list td { padding: 5px 6px; border-bottom: 1px solid var(--line); }
 .list td.bad { color: var(--warn); }
-@media (max-width: 600px) { .list th:nth-child(7), .list td:nth-child(7) { display: none; } }
+@media (max-width: 600px) { .list th:nth-child(8), .list td:nth-child(8) { display: none; } }

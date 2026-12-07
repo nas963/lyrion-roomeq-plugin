@@ -46,6 +46,7 @@ my $log = Slim::Utils::Log->addLogCategory({
 
 my %RUN = (state => 'idle');
 my $HTTPS;    # Proc::Background of Bin/roomeq-https
+my %PENDING;  # remote measurements waiting for the page to upload the recording: id => { meta, until }
 
 my $PLUGIN_DIR = do {
 	(my $f = File::Spec->rel2abs($INC{'Plugins/RoomEQ/Plugin.pm'} // __FILE__)) =~ s{/Plugin\.pm\z}{};
@@ -118,6 +119,7 @@ sub initPlugin {
 		status => [ 0, 1, 1, \&_cli_status ],
 		measure => [ 1, 0, 1, \&_cli_measure ],
 		stop    => [ 0, 0, 1, \&_cli_stop ],
+		upload  => [ 0, 0, 1, \&_cli_upload ],
 		delete  => [ 0, 0, 1, \&_cli_delete ],
 		device  => [ 0, 0, 1, \&_cli_device ],
 		room    => [ 0, 0, 1, \&_cli_room ],
@@ -166,6 +168,7 @@ sub _cli_status {
 		elapsed      => $RUN{started} ? sprintf('%.1f', Time::HiRes::time() - $RUN{started}) : undef,
 		total        => sprintf('%.1f', Plugins::RoomEQ::Sweep::file_seconds() + MARGIN_S),
 		last         => $RUN{last},
+		awaiting     => $RUN{awaiting},
 		last_error   => $RUN{last_error},
 		devices      => $devs,
 		device       => $dev ? $dev->{device} : undef,
@@ -281,18 +284,33 @@ sub _cli_measure {
 	my $label = _param($request, 'label') // '';
 	$label = substr($label, 0, 40);
 
-	my $dev = Plugins::RoomEQ::Devices::pick(Plugins::RoomEQ::Devices::list(), $prefs->get('device'))
-		or return _done($request, 'no_mic');
+	# remote:1 - the page records with its own microphone (phone, laptop) and uploads it; the server only plays
+	my $remote = _param($request, 'remote') ? 1 : 0;
+	my $dev;
+	if ($remote) {
+		my $mic = substr(_param($request, 'mic') // 'browser microphone', 0, 80);
+		$dev = { device => 'browser', name => $mic };
+	}
+	else {
+		$dev = Plugins::RoomEQ::Devices::pick(Plugins::RoomEQ::Devices::list(), $prefs->get('device'))
+			or return _done($request, 'no_mic');
+	}
 	my $sweep = sweep_file($ch, $att) or return _done($request, 'no_sweep');
 
 	my $id = POSIX::strftime('%Y%m%d-%H%M%S', localtime);
 	my $part = rec_file($id) . '.part';
 	my $secs = POSIX::ceil(Plugins::RoomEQ::Sweep::file_seconds() + MARGIN_S);
-	my @argv = ('arecord', '-q', '-D', $dev->{device}, '-f', 'S24_3LE', '-r', Plugins::RoomEQ::Sweep::RATE,
-		'-c', Plugins::RoomEQ::Devices::channels_for($dev), '-d', $secs, $part);
-	my $proc = eval { Proc::Background->new(@argv) };
-	return _done($request, 'arecord_failed') unless $proc;
-	$log->info("measure $id: " . $client->name . " $ch -$att dBFS, " . join(' ', @argv));
+	my $proc;
+	if ($remote) {
+		$log->info("measure $id: " . $client->name . " $ch -$att dBFS, recorded by the page ($dev->{name})");
+	}
+	else {
+		my @argv = ('arecord', '-q', '-D', $dev->{device}, '-f', 'S24_3LE', '-r', Plugins::RoomEQ::Sweep::RATE,
+			'-c', Plugins::RoomEQ::Devices::channels_for($dev), '-d', $secs, $part);
+		$proc = eval { Proc::Background->new(@argv) };
+		return _done($request, 'arecord_failed') unless $proc;
+		$log->info("measure $id: " . $client->name . " $ch -$att dBFS, " . join(' ', @argv));
+	}
 
 	# the room remembers the player it was measured with (the page picks it when the room is chosen)
 	my $room_id = current_room()->{id};
@@ -300,20 +318,20 @@ sub _cli_measure {
 
 	my $url = Slim::Utils::Misc::fileURLFromPath($sweep);
 	%RUN = (
-		state => 'measuring', id => $id, channel => $ch, proc => $proc, part => $part,
+		state => 'measuring', id => $id, channel => $ch, proc => $proc, part => $part, remote => $remote,
 		client => $client->id, url => $url, started => Time::HiRes::time(), secs => $secs,
 		meta => {
 			id => $id, time => time, player => $client->id, player_name => $client->name,
 			channel => $ch, level => -$att, label => $label, device => $dev->{device}, room => $room_id,
 			device_name => $dev->{name}, rate => Plugins::RoomEQ::Sweep::RATE + 0,
-			channels => Plugins::RoomEQ::Devices::channels_for($dev) + 0,
+			channels => $remote ? 1 : Plugins::RoomEQ::Devices::channels_for($dev) + 0,
 			sweep => "$ch-$att", pre => Plugins::RoomEQ::Sweep::PRE_S, sweep_s => Plugins::RoomEQ::Sweep::SWEEP_S,
 		},
 		last => $RUN{last},
 	);
 	Slim::Utils::Timers::setTimer(undef, Time::HiRes::time() + PLAY_WAIT, sub {
 		return unless $RUN{state} eq 'measuring' && $RUN{id} eq $id;
-		return _finish('mic_failed') unless $proc->alive;
+		return _finish('mic_failed') unless $remote || $proc->alive;
 		$client->execute([ 'power', 1 ]) unless $client->power;
 		$client->execute([ 'playlist', 'preview', "url:$url", 'title:RoomEQ sweep' ]);
 		$RUN{playing} = 1;
@@ -325,8 +343,9 @@ sub _cli_measure {
 sub _poll {
 	return unless $RUN{state} eq 'measuring';
 	my $p = $RUN{proc};
-	if ($p && $p->alive) {
-		if (Time::HiRes::time() - $RUN{started} > $RUN{secs} + 10) {
+	# remote: nothing to wait for but the sweep and the room decay
+	if ($RUN{remote} ? Time::HiRes::time() - $RUN{started} < $RUN{secs} : $p && $p->alive) {
+		if ($p && Time::HiRes::time() - $RUN{started} > $RUN{secs} + 10) {
 			$p->die;
 			return _finish('timeout');
 		}
@@ -345,11 +364,20 @@ sub _finish {
 		my $cur = eval { Slim::Player::Playlist::url($client) } // '';
 		$client->execute([ 'playlist', 'preview', 'cmd:stop' ]) if $cur eq $RUN{url};
 	}
+	if ($RUN{remote} && !$err) {
+		# the page uploads the recording now (roomeq upload); kept for a while
+		my $id = $RUN{id};
+		$PENDING{$id} = { meta => $RUN{meta}, until => time + 600 };
+		delete $PENDING{$_} for grep { $PENDING{$_}{until} < time } keys %PENDING;
+		$log->info("measure $id: sweep done, waiting for the upload");
+		%RUN = (state => 'idle', last => $RUN{last}, awaiting => $id);
+		return;
+	}
 	my $part = $RUN{part};
 	my $want = 44 + $RUN{secs} * Plugins::RoomEQ::Sweep::RATE * 3 * ($RUN{meta}{channels} || 2);
 	if (!$err && !(-s $part && -s $part >= $want * 0.95)) { $err = 'short_recording' }
 	if ($err) {
-		unlink $part;
+		unlink $part if $part;
 		$log->warn("measure $RUN{id}: $err");
 		%RUN = (state => 'idle', last => $RUN{last}, last_error => $err);
 		return;
@@ -363,6 +391,29 @@ sub _finish {
 	$log->info("measure $id: done");
 	%RUN = (state => 'idle', last => $id);
 	return;
+}
+
+# roomeq upload id:<id> b64:<WAV> - the recording of a remote:1 measurement (mono WAV from the page)
+sub _cli_upload {
+	my ($request) = @_;
+	my $id = _param($request, 'id') // '';
+	my $p = $PENDING{$id} or return _done($request, 'no_pending');
+	my $wav = MIME::Base64::decode_base64(_param($request, 'b64') // '');
+	return _done($request, 'bad_wav') unless length($wav) > 48000 && substr($wav, 0, 4) eq 'RIFF' && substr($wav, 8, 4) eq 'WAVE';
+	open my $fh, '>:raw', rec_file($id) or return _done($request, 'write_failed');
+	print $fh $wav;
+	close $fh;
+	my $meta = { %{ $p->{meta} } };
+	my $peak = _param($request, 'peak');
+	$meta->{peak} = $peak + 0 if defined $peak && $peak =~ /^-?\d+(?:\.\d+)?\z/;
+	if (open my $jf, '>:raw', catfile(data_dir(), 'rec', "$id.json")) {
+		print $jf _json()->encode($meta);
+		close $jf;
+	}
+	delete $PENDING{$id};
+	$RUN{last} = $id if $RUN{state} eq 'idle';
+	$log->info("measure $id: uploaded " . length($wav) . ' bytes');
+	_done($request, undef, id => $id);
 }
 
 sub _cli_stop {

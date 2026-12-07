@@ -176,14 +176,17 @@
 	}
 
 	// Smoothed response on GRID as linear power (calibration applied).
-	function smoothed(sp, frac) {
+	// The calibration file belongs to the measurement microphone; a phone's own mic has none.
+	function calibratedMic(m) { return !m || /umik|umm-|emm-|minidsp/i.test(m.device_name || ''); }
+
+	function smoothed(sp, frac, noCal) {
 		var out = new Float64Array(GRID.length), k = Math.pow(2, 1 / (2 * frac));
 		for (var j = 0; j < GRID.length; j++) {
 			var f = GRID[j];
 			var a = Math.max(1, Math.floor(f / k / sp.df)), b = Math.min(sp.half, Math.ceil(f * k / sp.df));
 			if (b < a) b = a;
 			var p = (sp.cum[b + 1] - sp.cum[a]) / (b - a + 1);
-			out[j] = p * Math.pow(10, -calDb(f) / 10);
+			out[j] = noCal ? p : p * Math.pow(10, -calDb(f) / 10);
 		}
 		return out;
 	}
@@ -319,7 +322,7 @@
 		var frac = +$('smooth').value;
 		var sel = roomMs().filter(function (m) { return state.checked[m.id] !== false && state.cache[m.id]; });
 		var byCh = { L: [], R: [] };
-		sel.forEach(function (m) { byCh[m.channel].push(smoothed(state.cache[m.id].sp, frac)); });
+		sel.forEach(function (m) { byCh[m.channel].push(smoothed(state.cache[m.id].sp, frac, !calibratedMic(m))); });
 		var avg = {}, ref = 0, refN = 0;
 		['L', 'R'].forEach(function (ch) {
 			var list = byCh[ch];
@@ -368,8 +371,9 @@
 			return '<tr><td><input type="checkbox" data-id="' + esc(m.id) + '"' + (state.checked[m.id] !== false ? ' checked' : '') + '></td>'
 				+ '<td>' + esc(fmtTime(m.id)) + '</td><td>' + esc(m.channel) + '</td><td>' + esc(m.label) + '</td>'
 				+ '<td>' + esc(m.level) + '</td><td' + (bad ? ' class="bad"' : '') + '>' + (pk == null ? '...' : pk.toFixed(1)) + '</td>'
+				+ '<td>' + esc((m.device === 'browser' ? 'device: ' : 'server: ') + (m.device_name || '')) + (calibratedMic(m) && state.cal ? ' (cal)' : '') + '</td>'
 				+ '<td>' + esc(m.player_name) + '</td></tr>';
-		}).join('') || '<tr><td colspan="7" class="muted">No measurements yet.</td></tr>';
+		}).join('') || '<tr><td colspan="8" class="muted">No measurements yet.</td></tr>';
 	}
 
 	function analyzeAll() {
@@ -418,6 +422,16 @@
 		$('local-secure').hidden = !secure;
 		$('local-insecure').hidden = secure || !st.https_port;
 		$('local-nohttps').hidden = secure || !!st.https_port;
+		var rw = $('recwith');
+		rw.options[1].disabled = !secure;
+		if (!state.recwithSet) {
+			var saved = null;
+			try { saved = localStorage.getItem('roomeq.recwith'); } catch (e) { /* private mode */ }
+			rw.value = secure && saved === 'local' ? 'local' : 'server';
+			state.recwithSet = true;
+		}
+		if (!secure) rw.value = 'server';
+		$('device-wrap').hidden = rw.value === 'local';
 		if (!secure && st.https_port) {
 			var url = 'https://' + location.hostname + ':' + st.https_port + location.pathname;
 			$('https-link').href = url;
@@ -495,6 +509,97 @@
 		});
 	}
 
+	// ---------- measuring with this device's microphone ----------
+
+	function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+	function wav24(x, rate) {
+		var n = x.length, b = new ArrayBuffer(44 + n * 3), dv = new DataView(b), i;
+		var s = function (o, t) { for (var k = 0; k < 4; k++) dv.setUint8(o + k, t.charCodeAt(k)); };
+		s(0, 'RIFF'); dv.setUint32(4, 36 + n * 3, true); s(8, 'WAVE'); s(12, 'fmt ');
+		dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+		dv.setUint32(24, rate, true); dv.setUint32(28, rate * 3, true); dv.setUint16(32, 3, true); dv.setUint16(34, 24, true);
+		s(36, 'data'); dv.setUint32(40, n * 3, true);
+		for (i = 0; i < n; i++) {
+			var v = Math.max(-8388608, Math.min(8388607, Math.round(x[i] * 8388607)));
+			dv.setUint8(44 + i * 3, v & 255); dv.setUint8(45 + i * 3, (v >> 8) & 255); dv.setUint8(46 + i * 3, (v >> 16) & 255);
+		}
+		return new Uint8Array(b);
+	}
+
+	function b64(u8) {
+		var s = '', i;
+		for (i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+		return btoa(s);
+	}
+
+	// The server stops the sweep and waits for the upload when its state leaves 'measuring'.
+	function waitIdle(tries) {
+		return rpc('', ['roomeq', 'status']).then(function (st) {
+			if (st.state !== 'measuring' || tries <= 0) return st;
+			return wait(500).then(function () { return waitIdle(tries - 1); });
+		});
+	}
+
+	function localMeasure(chs) {
+		if (state.localBusy) return;
+		state.localBusy = true;
+		$('measure').disabled = true;
+		msg('');
+		var wake = null;
+		try { if (navigator.wakeLock) navigator.wakeLock.request('screen').then(function (w) { wake = w; }, function () {}); } catch (e) { /* none */ }
+		if (local.stream) localStop();
+		// made inside the click handler: iOS allows audio only from a user action
+		var ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
+		if (ctx.resume) ctx.resume();
+		var stream = null, rec = null;
+		var player = $('player').value, att = Math.abs(Math.round(+$('level').value || -20)), label = $('label').value.trim();
+		localOpen().then(function (s) {
+			stream = s;
+			if (ctx.sampleRate !== 48000) throw new Error('this browser records at ' + ctx.sampleRate + ' Hz, 48000 Hz is needed');
+			var tr = stream.getAudioTracks()[0], mic = tr.label || 'device microphone';
+			var src = ctx.createMediaStreamSource(stream), sp = ctx.createScriptProcessor(4096, 1, 1), mute = ctx.createGain();
+			mute.gain.value = 0;
+			src.connect(sp); sp.connect(mute); mute.connect(ctx.destination);
+			sp.onaudioprocess = function (e) { if (rec) rec.push(new Float32Array(e.inputBuffer.getChannelData(0))); };
+			var one = function (i) {
+				if (i >= chs.length) return null;
+				rec = [];    // recording starts before the sweep is asked for
+				return wait(300).then(function () {
+					return rpc(player, ['roomeq', 'measure', 'channel:' + chs[i], 'level:' + att, 'label:' + label, 'remote:1', 'mic:' + mic]);
+				}).then(function (r) {
+					if (r.error) throw new Error(ERRORS[r.error] || r.error);
+					schedule(300);
+					return wait((+r.seconds + 0.5) * 1000).then(function () { return waitIdle(30); }).then(function (st) {
+						var chunks = rec, n = 0, k = 0, j, pk = 0;
+						rec = null;
+						if (st.last_error) throw new Error(ERRORS[st.last_error] || st.last_error);
+						chunks.forEach(function (c) { n += c.length; });
+						var all = new Float32Array(n);
+						chunks.forEach(function (c) { all.set(c, k); k += c.length; });
+						for (j = 0; j < n; j++) { var a = Math.abs(all[j]); if (a > pk) pk = a; }
+						$('prog-text').textContent = 'Uploading the recording...';
+						return rpc('', ['roomeq', 'upload', 'id:' + r.id, 'b64:' + b64(wav24(all, ctx.sampleRate)),
+							'peak:' + (20 * Math.log10(pk + 1e-12)).toFixed(1)]);
+					}).then(function (u) {
+						if (u.error) throw new Error('upload: ' + (ERRORS[u.error] || u.error));
+						return refresh();
+					});
+				}).then(function () { return one(i + 1); });
+			};
+			return one(0);
+		}).catch(function (e) {
+			msg('Measuring with this device: ' + (e.name === 'NotAllowedError' ? 'microphone permission denied.' : e.message || e.name), 'err');
+		}).then(function () {
+			if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
+			ctx.close();
+			if (wake) wake.release();
+			state.localBusy = false;
+			$('prog-text').textContent = '';
+			refresh();
+		});
+	}
+
 	function onOff(v) { return v === undefined ? 'unknown' : (v ? 'ON' : 'off'); }
 
 	// ---------- status / measure ----------
@@ -530,7 +635,7 @@
 		$('calstate').textContent = st.calibrated ? (state.calInfo || 'Calibration loaded.') : 'No calibration file loaded.';
 		$('calstate').className = st.calibrated ? 'ok' : 'muted';
 		var running = st.state === 'measuring';
-		$('measure').disabled = running;
+		$('measure').disabled = running || !!state.localBusy;
 		$('stop').hidden = !running;
 		$('prog').hidden = !running;
 		if (running) {
@@ -590,8 +695,17 @@
 	$('measure').addEventListener('click', function () {
 		var ch = $('channel').value;
 		try { localStorage.setItem('roomeq.player', $('player').value); } catch (e) { /* private mode */ }
+		if ($('recwith').value === 'local') {
+			state.queue = [];
+			localMeasure(ch === 'LR' ? ['L', 'R'] : [ch]);
+			return;
+		}
 		state.queue = ch === 'LR' ? ['R'] : [];
 		startOne(ch === 'LR' ? 'L' : ch);
+	});
+	$('recwith').addEventListener('change', function () {
+		$('device-wrap').hidden = $('recwith').value === 'local';
+		try { localStorage.setItem('roomeq.recwith', $('recwith').value); } catch (e) { /* private mode */ }
 	});
 	$('stop').addEventListener('click', function () { state.queue = []; rpc('', ['roomeq', 'stop']).then(refresh); });
 	$('device').addEventListener('change', function () { rpc('', ['roomeq', 'device', 'device:' + $('device').value]); });
