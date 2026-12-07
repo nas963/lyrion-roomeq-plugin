@@ -317,7 +317,7 @@
 		var st = state.status;
 		if (!st) return;
 		var frac = +$('smooth').value;
-		var sel = (st.measurements || []).filter(function (m) { return state.checked[m.id] !== false && state.cache[m.id]; });
+		var sel = roomMs().filter(function (m) { return state.checked[m.id] !== false && state.cache[m.id]; });
 		var byCh = { L: [], R: [] };
 		sel.forEach(function (m) { byCh[m.channel].push(smoothed(state.cache[m.id].sp, frac)); });
 		var avg = {}, ref = 0, refN = 0;
@@ -361,7 +361,7 @@
 	function fmtTime(id) { return id.slice(6, 8) + '.' + id.slice(4, 6) + '. ' + id.slice(9, 11) + ':' + id.slice(11, 13) + ':' + id.slice(13, 15); }
 
 	function renderList() {
-		var ms = (state.status && state.status.measurements) || [];
+		var ms = roomMs();
 		$('list').innerHTML = ms.slice().reverse().map(function (m) {
 			var c = state.cache[m.id], pk = c ? c.peakDb : null;
 			var bad = pk != null && (pk > -1 || pk < -40);
@@ -373,7 +373,7 @@
 	}
 
 	function analyzeAll() {
-		var ms = (state.status && state.status.measurements) || [];
+		var ms = roomMs();
 		var todo = ms.filter(function (m) { return !state.cache[m.id]; });
 		var next = function () {
 			var m = todo.shift();
@@ -387,6 +387,26 @@
 			}, 10);
 		};
 		next();
+	}
+
+	// ---------- rooms ----------
+
+	function curRoom() {
+		var st = state.status || {};
+		return (st.rooms || []).filter(function (r) { return r.id === st.room; })[0];
+	}
+
+	// measurements of the current room
+	function roomMs() {
+		var st = state.status || {};
+		return (st.measurements || []).filter(function (m) { return m.room === st.room; });
+	}
+
+	function roomCmd(args) {
+		return rpc('', ['roomeq', 'room'].concat(args)).then(function (r) {
+			if (r.error) msg({ bad_room: 'Room size: three numbers in meters, 1 to 50.', last_room: 'The last room cannot be deleted.' }[r.error] || r.error, 'err');
+			return refresh();
+		}).then(render);
 	}
 
 	// ---------- status / measure ----------
@@ -404,11 +424,18 @@
 			|| '<option value="">(none)</option>';
 		if (st.device) ds.value = st.device;
 		if (!state.levelSet && st.level) { $('level').value = -st.level; state.levelSet = true; }
-		if (!state.roomSet) {
-			var rd = String(st.room || '').split('x');
-			if (rd.length === 3) { $('room-l').value = rd[0]; $('room-w').value = rd[1]; $('room-h').value = rd[2]; }
-			$('modes').checked = st.modes !== 0;
-			state.roomSet = true;
+		if (!state.modesSet) { $('modes').checked = st.modes !== 0; state.modesSet = true; }
+		var rs = $('room'), rooms = st.rooms || [];
+		rs.innerHTML = rooms.map(function (r) { return '<option value="' + esc(r.id) + '">' + esc(r.name) + '</option>'; }).join('');
+		rs.value = st.room;
+		$('room-delete').disabled = rooms.length < 2;
+		if (state.roomId !== st.room) {
+			// another room: its size, its player, its measurements
+			var room = curRoom() || {};
+			var rd = String(room.dims || '').split('x');
+			['room-l', 'room-w', 'room-h'].forEach(function (id, i) { $(id).value = rd.length === 3 ? rd[i] : ''; });
+			if (room.player && (st.players || []).some(function (p) { return p.id === room.player; })) ps.value = room.player;
+			state.roomId = st.room;
 			render();
 		}
 		$('calstate').textContent = st.calibrated ? (state.calInfo || 'Calibration loaded.') : 'No calibration file loaded.';
@@ -483,9 +510,27 @@
 	['room-l', 'room-w', 'room-h'].forEach(function (id) {
 		$(id).addEventListener('change', function () {
 			var d = roomDims();
-			if (d) rpc('', ['roomeq', 'room', 'dims:' + d.join('x')]);
-			render();
+			if (d) roomCmd(['dims:' + d.join('x')]);
+			else render();
 		});
+	});
+	$('room').addEventListener('change', function () { msg(''); roomCmd(['select:' + $('room').value]); });
+	$('room-new').addEventListener('click', function () {
+		var name = (prompt('Name of the new room:', '') || '').trim();
+		if (name) roomCmd(['new:' + name]);
+	});
+	$('room-rename').addEventListener('click', function () {
+		var r = curRoom();
+		var name = (prompt('New name of the room:', r ? r.name : '') || '').trim();
+		if (name) roomCmd(['name:' + name]);
+	});
+	$('room-delete').addEventListener('click', function () {
+		var r = curRoom();
+		if (!r) return;
+		var n = roomMs().length;
+		if (confirm('Delete the room "' + r.name + '"' + (n ? ' and its ' + n + ' measurement(s)' : '') + '? This cannot be undone.')) {
+			roomCmd(['delete:' + r.id]);
+		}
 	});
 	$('modes').addEventListener('change', function () {
 		rpc('', ['roomeq', 'room', 'modes:' + ($('modes').checked ? 1 : 0)]);
@@ -495,7 +540,7 @@
 		if (e.target.dataset.id) { state.checked[e.target.dataset.id] = e.target.checked; render(); }
 	});
 	$('delete').addEventListener('click', function () {
-		var all = ((state.status && state.status.measurements) || []).map(function (m) { return m.id; });
+		var all = roomMs().map(function (m) { return m.id; });
 		var del = all.filter(function (id) { return state.checked[id] !== false; });
 		if (!del.length || !confirm('Delete ' + del.length + ' selected measurement(s)?')) return;
 		rpc('', ['roomeq', 'delete', 'id:' + del.join(',')]).then(function () {

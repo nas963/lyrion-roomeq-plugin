@@ -71,7 +71,9 @@ sub sweep_file {
 
 sub _json { JSON::PP->new->utf8->canonical }
 
+# All measurements, oldest first; ones made before rooms existed belong to the first room.
 sub measurements {
+	my $first = rooms()->[0]{id};
 	my $dir = catdir(data_dir(), 'rec');
 	opendir my $dh, $dir or return [];
 	my @m;
@@ -80,7 +82,9 @@ sub measurements {
 		local $/;
 		my $m = eval { _json()->decode(<$fh>) };
 		close $fh;
-		push @m, $m if $m && -f rec_file($m->{id});
+		next unless $m && -f rec_file($m->{id});
+		$m->{room} //= $first;
+		push @m, $m;
 	}
 	closedir $dh;
 	return \@m;
@@ -89,7 +93,7 @@ sub measurements {
 sub initPlugin {
 	my $class = shift;
 	$class->SUPER::initPlugin(@_);
-	$prefs->init({ device => '', level => 20, room => '', modes => 1 });
+	$prefs->init({ device => '', level => 20, room => '', modes => 1, rooms => [], currentRoom => '' });
 
 	my %cmd = (
 		status => [ 0, 1, 1, \&_cli_status ],
@@ -147,8 +151,9 @@ sub _cli_status {
 		players      => \@players,
 		measurements => measurements(),
 		calibrated   => (-s cal_file()) ? 1 : 0,
-		room         => $prefs->get('room'),
-		modes        => $prefs->get('modes') ? 1 : 0,
+		rooms        => rooms(),
+		room         => current_room()->{id},
+		modes       => $prefs->get('modes') ? 1 : 0,
 		version      => $VERSION,
 	);
 }
@@ -161,21 +166,84 @@ sub _cli_device {
 	_done($request);
 }
 
-# Room size in meters "LxWxH" (length x width x height), each 1..50; empty clears it. modes:0|1 shows markers.
+# Rooms: [{ id ('r1', 'r2'...), name, dims ("LxWxH" in m or ''), player (last measured) }] + the current one.
+# Every measurement belongs to the room that was current when it was made. Before rooms existed there was
+# one global size ('room' pref); the first room takes it over, and old measurements belong to the first room.
+sub rooms {
+	my $list = $prefs->get('rooms');
+	unless (ref $list eq 'ARRAY' && @$list) {
+		$list = [ { id => 'r1', name => 'Room 1', dims => $prefs->get('room') // '', player => '' } ];
+		$prefs->set('rooms', $list);
+		$prefs->set('currentRoom', 'r1');
+	}
+	return $list;
+}
+
+sub current_room {
+	my $list = rooms();
+	my $id = $prefs->get('currentRoom') // '';
+	my ($r) = grep { $_->{id} eq $id } @$list;
+	return $r // $list->[0];
+}
+
+sub _save_rooms { $prefs->set('rooms', [ map { {%$_} } @{ $_[0] } ]) }
+
+sub _dims_ok {
+	my ($dims) = @_;
+	$dims =~ tr/,/./;
+	return '' if $dims eq '-';
+	my @d = split /x/i, $dims;
+	return undef unless @d == 3 && !grep { !/^\d+(?:\.\d+)?\z/ || $_ < 1 || $_ > 50 } @d;
+	return join('x', map { $_ + 0 } @d);
+}
+
+# roomeq room [new:<name>] [select:<id>] [delete:<id>] [name:<text>] [dims:LxWxH|-] [modes:0|1]
+# new/select/delete first, then name/dims change the (new) current room.
 sub _cli_room {
 	my ($request) = @_;
+	my $list = rooms();
+	my $find = sub { my ($id) = @_; (grep { $_->{id} eq ($id // '') } @$list)[0] };
+
+	if (defined(my $name = _param($request, 'new'))) {
+		my ($max) = sort { $b <=> $a } map { /^r(\d+)\z/ ? $1 : 0 } map { $_->{id} } @$list;
+		my $r = { id => 'r' . (($max // 0) + 1), name => substr($name, 0, 40), dims => '', player => '' };
+		push @$list, $r;
+		_save_rooms($list);
+		$prefs->set('currentRoom', $r->{id});
+	}
+	if (defined(my $id = _param($request, 'select'))) {
+		return _done($request, 'no_room') unless $find->($id);
+		$prefs->set('currentRoom', $id);
+	}
+	if (defined(my $id = _param($request, 'delete'))) {
+		return _done($request, 'no_room') unless $find->($id);
+		return _done($request, 'last_room') if @$list < 2;
+		for my $m (@{ measurements() }) {
+			next unless $m->{room} eq $id;
+			unlink rec_file($m->{id}), catfile(data_dir(), 'rec', "$m->{id}.json");
+		}
+		$list = [ grep { $_->{id} ne $id } @$list ];
+		_save_rooms($list);
+		$prefs->set('currentRoom', $list->[0]{id}) if ($prefs->get('currentRoom') // '') eq $id;
+	}
+	my $name = _param($request, 'name');
 	my $dims = _param($request, 'dims');
-	if (defined $dims) {
-		$dims =~ tr/,/./;
-		my @d = split /x/i, $dims;
-		return _done($request, 'bad_room')
-			unless $dims eq '-' || (@d == 3 && !grep { !/^\d+(?:\.\d+)?\z/ || $_ < 1 || $_ > 50 } @d);
-		$prefs->set('room', $dims eq '-' ? '' : join('x', map { $_ + 0 } @d));
+	if (defined $name || defined $dims) {
+		my $ok = defined $dims ? _dims_ok($dims) : undef;
+		return _done($request, 'bad_room') if defined $dims && !defined $ok;
+		my $cur_id = current_room()->{id};
+		my $all = [ map { {%$_} } @{ rooms() } ];
+		for my $r (grep { $_->{id} eq $cur_id } @$all) {
+			$r->{name} = substr($name, 0, 40) if defined $name && length $name;
+			$r->{dims} = $ok if defined $ok;
+		}
+		_save_rooms($all);
 	}
 	my $modes = _param($request, 'modes');
 	$prefs->set('modes', $modes ? 1 : 0) if defined $modes;
-	_done($request, undef, room => $prefs->get('room'));
+	_done($request, undef, room => current_room()->{id});
 }
+
 
 sub _cli_measure {
 	my ($request) = @_;
@@ -203,13 +271,17 @@ sub _cli_measure {
 	return _done($request, 'arecord_failed') unless $proc;
 	$log->info("measure $id: " . $client->name . " $ch -$att dBFS, " . join(' ', @argv));
 
+	# the room remembers the player it was measured with (the page picks it when the room is chosen)
+	my $room_id = current_room()->{id};
+	_save_rooms([ map { $_->{id} eq $room_id ? { %$_, player => $client->id } : {%$_} } @{ rooms() } ]);
+
 	my $url = Slim::Utils::Misc::fileURLFromPath($sweep);
 	%RUN = (
 		state => 'measuring', id => $id, channel => $ch, proc => $proc, part => $part,
 		client => $client->id, url => $url, started => Time::HiRes::time(), secs => $secs,
 		meta => {
 			id => $id, time => time, player => $client->id, player_name => $client->name,
-			channel => $ch, level => -$att, label => $label, device => $dev->{device},
+			channel => $ch, level => -$att, label => $label, device => $dev->{device}, room => $room_id,
 			device_name => $dev->{name}, rate => Plugins::RoomEQ::Sweep::RATE + 0,
 			channels => Plugins::RoomEQ::Devices::channels_for($dev) + 0,
 			sweep => "$ch-$att", pre => Plugins::RoomEQ::Sweep::PRE_S, sweep_s => Plugins::RoomEQ::Sweep::SWEEP_S,
