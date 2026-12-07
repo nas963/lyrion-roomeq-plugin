@@ -409,6 +409,94 @@
 		}).then(render);
 	}
 
+	// ---------- microphone on this device (phone, laptop) ----------
+
+	var local = { stream: null, ctx: null, raf: 0 };
+
+	function localSection(st) {
+		var secure = window.isSecureContext && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+		$('local-secure').hidden = !secure;
+		$('local-insecure').hidden = secure || !st.https_port;
+		$('local-nohttps').hidden = secure || !!st.https_port;
+		if (!secure && st.https_port) {
+			var url = 'https://' + location.hostname + ':' + st.https_port + location.pathname;
+			$('https-link').href = url;
+			$('https-link').textContent = url;
+		}
+	}
+
+	function localStop() {
+		cancelAnimationFrame(local.raf);
+		if (local.stream) local.stream.getTracks().forEach(function (t) { t.stop(); });
+		if (local.ctx) local.ctx.close();
+		local.stream = local.ctx = null;
+		$('local-meter').hidden = true;
+		$('local-test').textContent = 'Test microphone';
+	}
+
+	// The raw microphone: no echo cancellation, noise suppression or automatic gain (they ruin a measurement).
+	function localOpen() {
+		var dev = $('local-dev').value;
+		var c = { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1, sampleRate: 48000 };
+		if (dev) c.deviceId = { exact: dev };
+		return navigator.mediaDevices.getUserMedia({ audio: c });
+	}
+
+	function localDevices() {
+		return navigator.mediaDevices.enumerateDevices().then(function (list) {
+			var sel = $('local-dev'), cur = sel.value;
+			var ins = list.filter(function (d) { return d.kind === 'audioinput'; });
+			sel.innerHTML = '<option value="">Default microphone</option>' + ins.map(function (d, i) {
+				return '<option value="' + esc(d.deviceId) + '">' + esc(d.label || 'Microphone ' + (i + 1)) + '</option>';
+			}).join('');
+			if (cur && ins.some(function (d) { return d.deviceId === cur; })) sel.value = cur;
+			else {
+				var umik = ins.filter(function (d) { return /umik|umm-|minidsp/i.test(d.label); })[0];
+				if (umik) sel.value = umik.deviceId;
+			}
+		});
+	}
+
+	function localTest() {
+		if (local.stream) { localStop(); return; }
+		localOpen().then(function (stream) {
+			local.stream = stream;
+			var tr = stream.getAudioTracks()[0], s = tr.getSettings ? tr.getSettings() : {};
+			local.ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
+			var src = local.ctx.createMediaStreamSource(stream), an = local.ctx.createAnalyser();
+			an.fftSize = 4096;
+			src.connect(an);
+			var buf = new Float32Array(an.fftSize), peakHold = -120, holdT = 0;
+			var tick = function () {
+				an.getFloatTimeDomainData(buf);
+				var pk = 0, sum = 0;
+				for (var i = 0; i < buf.length; i++) { var a = Math.abs(buf[i]); if (a > pk) pk = a; sum += buf[i] * buf[i]; }
+				var rms = 10 * Math.log10(sum / buf.length + 1e-20), pkDb = 20 * Math.log10(pk + 1e-10);
+				var now = performance.now();
+				if (pkDb > peakHold || now - holdT > 2000) { peakHold = pkDb; holdT = now; }
+				var f = $('local-fill');
+				f.style.width = Math.max(0, Math.min(100, (rms + 90) / 90 * 100)) + '%';
+				f.className = peakHold > -1 ? 'hot' : '';
+				$('local-info').innerHTML = 'Level ' + rms.toFixed(1) + ' dBFS RMS, peak ' + peakHold.toFixed(1) + ' dBFS<br>'
+					+ esc(tr.label || 'microphone') + ' - ' + (local.ctx.sampleRate / 1000) + ' kHz'
+					+ (s.sampleRate && s.sampleRate !== local.ctx.sampleRate ? ' (device ' + s.sampleRate / 1000 + ' kHz)' : '')
+					+ '<br>Echo cancellation ' + onOff(s.echoCancellation) + ', noise suppression ' + onOff(s.noiseSuppression)
+					+ ', automatic gain ' + onOff(s.autoGainControl)
+					+ (s.echoCancellation || s.noiseSuppression || s.autoGainControl ? ' - <b>processing is on: not usable for measuring</b>' : '');
+				local.raf = requestAnimationFrame(tick);
+			};
+			$('local-meter').hidden = false;
+			$('local-test').textContent = 'Stop test';
+			tick();
+			return localDevices();
+		}).catch(function (e) {
+			localStop();
+			msg('Microphone: ' + (e.name === 'NotAllowedError' ? 'permission denied.' : e.message || e.name), 'err');
+		});
+	}
+
+	function onOff(v) { return v === undefined ? 'unknown' : (v ? 'ON' : 'off'); }
+
 	// ---------- status / measure ----------
 
 	function applyStatus(st) {
@@ -424,6 +512,7 @@
 			|| '<option value="">(none)</option>';
 		if (st.device) ds.value = st.device;
 		if (!state.levelSet && st.level) { $('level').value = -st.level; state.levelSet = true; }
+		localSection(st);
 		if (!state.modesSet) { $('modes').checked = st.modes !== 0; state.modesSet = true; }
 		var rs = $('room'), rooms = st.rooms || [];
 		rs.innerHTML = rooms.map(function (r) { return '<option value="' + esc(r.id) + '">' + esc(r.name) + '</option>'; }).join('');
@@ -514,6 +603,8 @@
 			else render();
 		});
 	});
+	$('local-test').addEventListener('click', localTest);
+	$('local-dev').addEventListener('change', function () { if (local.stream) { localStop(); localTest(); } });
 	$('room').addEventListener('change', function () { msg(''); roomCmd(['select:' + $('room').value]); });
 	$('room-new').addEventListener('click', function () {
 		var name = (prompt('Name of the new room:', '') || '').trim();

@@ -1,0 +1,114 @@
+#!/usr/bin/env perl
+# HTTPS front for the RoomEQ page. Browsers give a web page the microphone only over HTTPS, and Lyrion
+# serves plain HTTP, so this small process listens with TLS and passes every request on to Lyrion.
+# The certificate is self-signed and made on the first start (the browser asks once to accept it).
+# Usage: roomeq-https --port 9443 --upstream 127.0.0.1:9000 --dir <folder for cert.pem and key.pem>
+
+use strict;
+use warnings;
+
+use Getopt::Long ();
+use IO::Socket::INET ();
+use IO::Socket::SSL ();
+use IO::Socket::SSL::Utils ();
+use POSIX ();
+
+my %o = (port => 9443, upstream => '127.0.0.1:9000', dir => '.');
+Getopt::Long::GetOptions(\%o, 'port=i', 'upstream=s', 'dir=s') or die "bad options\n";
+
+# an older copy left behind (Lyrion killed hard) still holds the port: stop it first
+my $pidfile = "$o{dir}/https.pid";
+if (open my $pf, '<', $pidfile) {
+	my $old = <$pf> // '';
+	close $pf;
+	if ($old =~ /^(\d+)/ && $1 != $$ && open my $cl, '<', "/proc/$1/cmdline") {
+		my $cmd = <$cl> // '';
+		close $cl;
+		if ($cmd =~ /roomeq-https/) { kill 'TERM', $1; sleep 1 }
+	}
+}
+if (open my $pf, '>', $pidfile) { print $pf "$$\n"; close $pf }
+
+my $cert = "$o{dir}/https-cert.pem";
+my $key  = "$o{dir}/https-key.pem";
+unless (-s $cert && -s $key) {
+	my ($c, $k) = IO::Socket::SSL::Utils::CERT_create(
+		CA        => 1,
+		subject   => { commonName => 'RoomEQ on Lyrion' },
+		not_after => time + 20 * 365 * 86400,
+		purpose   => 'server',
+	);
+	IO::Socket::SSL::Utils::PEM_cert2file($c, $cert);
+	IO::Socket::SSL::Utils::PEM_key2file($k, $key);
+	chmod 0600, $key;
+}
+
+my $srv = IO::Socket::SSL->new(
+	LocalAddr     => '0.0.0.0',
+	LocalPort     => $o{port},
+	Listen        => 16,
+	ReuseAddr     => 1,
+	SSL_server    => 1,
+	SSL_cert_file => $cert,
+	SSL_key_file  => $key,
+) or die "listen on $o{port}: $IO::Socket::SSL::SSL_ERROR $!\n";
+
+$SIG{CHLD} = 'IGNORE';
+$SIG{TERM} = $SIG{INT} = sub { exit 0 };
+# the parent (Lyrion) going away must not leave this process behind
+my $parent = getppid();
+
+while (1) {
+	my $c = $srv->accept;
+	unless ($c) {
+		exit 0 if getppid() != $parent;
+		next;    # a browser that refused the certificate, a port scan...
+	}
+	my $pid = fork;
+	if (!defined $pid) { close $c; next }
+	if ($pid) { $c->close(SSL_no_shutdown => 1); next }
+	close $srv;
+	serve($c);
+	POSIX::_exit(0);
+}
+
+sub serve {
+	my ($c) = @_;
+	local $SIG{ALRM} = sub { POSIX::_exit(0) };
+	alarm 120;
+	my $head = '';
+	while ($head !~ /\r?\n\r?\n/) {
+		my $n = sysread($c, my $buf, 16384);
+		return unless $n;
+		$head .= $buf;
+		return if length $head > 65536;
+	}
+	my ($h, $rest) = split /\r?\n\r?\n/, $head, 2;
+	my @lines = split /\r?\n/, $h;
+	my $req = shift @lines;
+	return unless $req =~ m{^(GET|POST|HEAD|OPTIONS) (/\S*) HTTP/1\.[01]\z};
+	my ($len) = map { /^Content-Length:\s*(\d+)/i ? $1 : () } @lines;
+	$len //= 0;
+	return if $len > 64 * 1024 * 1024;
+	while (length $rest < $len) {
+		my $n = sysread($c, my $buf, 65536);
+		return unless $n;
+		$rest .= $buf;
+	}
+	# one request per connection: simple, and enough for a page and its polling
+	my @keep = grep { !/^(Connection|Keep-Alive|Proxy-Connection|Upgrade):/i } @lines;
+	my $up = IO::Socket::INET->new(PeerAddr => $o{upstream}, Timeout => 10) or return;
+	print $up join("\r\n", $req, @keep, 'Connection: close', 'X-Forwarded-Proto: https', '', '') . $rest;
+	while (1) {
+		my $n = sysread($up, my $buf, 65536);
+		last unless $n;
+		my $off = 0;
+		while ($off < length $buf) {
+			my $w = syswrite($c, $buf, length($buf) - $off, $off);
+			return unless $w;
+			$off += $w;
+		}
+	}
+	$c->close;
+	return;
+}

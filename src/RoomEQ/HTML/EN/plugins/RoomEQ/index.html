@@ -62,6 +62,25 @@
   </section>
 
   <section class="card">
+    <h2>Microphone on this device</h2>
+    <div id="local-insecure" hidden>
+      <p class="hint">A browser lets a page use the microphone only over HTTPS. Open the secure address on this
+        phone or computer: <a id="https-link" href="#"></a><br>The browser warns once that the certificate is not
+        trusted (it is made by this server): accept it to continue.</p>
+    </div>
+    <div id="local-nohttps" class="hint" hidden>The HTTPS front of the plugin is not running, so this device's
+      microphone cannot be used.</div>
+    <div id="local-secure" hidden>
+      <div class="row">
+        <select id="local-dev" aria-label="Microphone of this device"><option value="">Default microphone</option></select>
+        <button id="local-test">Test microphone</button>
+      </div>
+      <div class="lmeter" id="local-meter" hidden><div id="local-fill"></div></div>
+      <div id="local-info" class="muted"></div>
+    </div>
+  </section>
+
+  <section class="card">
     <div class="row between">
       <h2>Response</h2>
       <label class="inline">Smoothing

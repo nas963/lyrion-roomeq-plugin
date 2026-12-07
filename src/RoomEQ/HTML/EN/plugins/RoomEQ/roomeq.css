@@ -43,6 +43,9 @@ canvas { width: 100%; display: block; }
 .legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--muted); margin-top: 6px; }
 .legend i { display: inline-block; width: 18px; height: 3px; vertical-align: middle; margin-right: 6px; }
 .room { margin-top: 10px; }
+.lmeter { margin: 10px 0 6px; height: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
+#local-fill { height: 100%; width: 0; background: var(--accent); }
+#local-fill.hot { background: var(--err); }
 .room input[type=number] { width: 80px; }
 .list { width: 100%; border-collapse: collapse; font-size: 14px; }
 .list th { text-align: left; color: var(--muted); font-weight: normal; font-size: 12px; }

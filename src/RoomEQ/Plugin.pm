@@ -10,6 +10,7 @@ use warnings;
 use utf8;
 use base qw(Slim::Plugin::Base);
 
+use File::Spec ();
 use File::Spec::Functions qw(catdir catfile);
 use JSON::PP ();
 use MIME::Base64 ();
@@ -44,6 +45,24 @@ my $log = Slim::Utils::Log->addLogCategory({
 });
 
 my %RUN = (state => 'idle');
+my $HTTPS;    # Proc::Background of Bin/roomeq-https
+
+my $PLUGIN_DIR = do {
+	(my $f = File::Spec->rel2abs($INC{'Plugins/RoomEQ/Plugin.pm'} // __FILE__)) =~ s{/Plugin\.pm\z}{};
+	$f;
+};
+
+# HTTPS front (Bin/roomeq-https): the page needs it for a browser or phone microphone.
+sub _start_https {
+	my $port = $prefs->get('httpsPort') // 0;
+	return unless $port && $port =~ /^\d+\z/ && !main::ISWINDOWS;
+	my $up = '127.0.0.1:' . (preferences('server')->get('httpport') || 9000);
+	my @argv = ($^X, catfile($PLUGIN_DIR, 'Bin', 'roomeq-https'),
+		'--port', $port, '--upstream', $up, '--dir', data_dir());
+	$HTTPS = eval { Proc::Background->new(@argv) };
+	$log->info($HTTPS ? "HTTPS front on port $port" : "HTTPS front did not start: $@");
+	return;
+}
 
 sub getDisplayName { 'PLUGIN_ROOMEQ' }
 
@@ -93,7 +112,7 @@ sub measurements {
 sub initPlugin {
 	my $class = shift;
 	$class->SUPER::initPlugin(@_);
-	$prefs->init({ device => '', level => 20, room => '', modes => 1, rooms => [], currentRoom => '' });
+	$prefs->init({ device => '', level => 20, room => '', modes => 1, rooms => [], currentRoom => '', httpsPort => 9443 });
 
 	my %cmd = (
 		status => [ 0, 1, 1, \&_cli_status ],
@@ -108,11 +127,14 @@ sub initPlugin {
 	Slim::Control::Request::addDispatch([ 'roomeq', $_ ], $cmd{$_}) for keys %cmd;
 	Plugins::RoomEQ::Web->init(rec_file => \&rec_file, sweep_file => \&sweep_file);
 	$log->info("RoomEQ $VERSION, data in " . data_dir());
+	_start_https();
 	return;
 }
 
 sub shutdownPlugin {
 	_finish('stopped') if $RUN{state} eq 'measuring';
+	$HTTPS->die if $HTTPS && $HTTPS->alive;
+	undef $HTTPS;
 	return;
 }
 
@@ -153,7 +175,8 @@ sub _cli_status {
 		calibrated   => (-s cal_file()) ? 1 : 0,
 		rooms        => rooms(),
 		room         => current_room()->{id},
-		modes       => $prefs->get('modes') ? 1 : 0,
+		modes        => $prefs->get('modes') ? 1 : 0,
+		https_port   => ($HTTPS && $HTTPS->alive) ? $prefs->get('httpsPort') + 0 : undef,
 		version      => $VERSION,
 	);
 }
