@@ -29,6 +29,8 @@ button:disabled { opacity: .5; cursor: default; }
 .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .between { justify-content: space-between; }
 .muted { color: var(--muted); font-size: 13px; }
+.ok { color: #15803d; font-weight: 600; font-size: 14px; }
+@media (prefers-color-scheme: dark) { .ok { color: #4ade80; } }
 .hint { color: var(--muted); font-size: 13px; margin: 10px 0 0; }
 .prog { flex: 1; min-width: 120px; height: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
 #prog-fill { height: 100%; width: 0; background: var(--accent); transition: width .4s linear; }

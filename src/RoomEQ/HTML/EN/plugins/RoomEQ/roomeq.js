@@ -359,7 +359,8 @@
 			|| '<option value="">(none)</option>';
 		if (st.device) ds.value = st.device;
 		if (!state.levelSet && st.level) { $('level').value = -st.level; state.levelSet = true; }
-		$('calstate').textContent = st.calibrated ? 'Calibration loaded.' : 'No calibration file.';
+		$('calstate').textContent = st.calibrated ? (state.calInfo || 'Calibration loaded.') : 'No calibration file loaded.';
+		$('calstate').className = st.calibrated ? 'ok' : 'muted';
 		var running = st.state === 'measuring';
 		$('measure').disabled = running;
 		$('stop').hidden = !running;
@@ -402,11 +403,15 @@
 
 	function loadCal() {
 		return rpc('', ['roomeq', 'calget']).then(function (r) {
-			var pts = [];
+			var pts = [], head = '';
 			String(r.text || '').split(/\r?\n/).forEach(function (l) {
 				var m = l.match(/^\s*(\d+(?:\.\d+)?)\s+([-+]?\d+(?:\.\d+)?)/);
 				if (m) pts.push([+m[1], +m[2]]);
+				else if (!head && l.trim()) head = l.trim().replace(/^"|"$/g, '');
 			});
+			var serno = head.match(/SERNO:\s*(\S+)/);
+			state.calInfo = pts.length ? 'Loaded: ' + (serno ? 'serial ' + serno[1] + ', ' : '') + pts.length + ' points, '
+				+ pts[0][0].toFixed(0) + ' Hz - ' + (pts[pts.length - 1][0] / 1000).toFixed(1) + ' kHz.' : '';
 			pts.sort(function (a, b) { return a[0] - b[0]; });
 			state.cal = pts.length ? pts : null;
 		});
