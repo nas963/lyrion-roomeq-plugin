@@ -12,7 +12,7 @@ package Plugins::RoomEQ::DSP;
 #   - removes SqueezeDSP's rules of the players that do not use an EQ,
 #   - removes the native rules of PCM formats like SqueezeDSP does, but gives every player without an EQ
 #     its own copy of them, so for that player nothing changes,
-#   - never touches DSD (dsf, dff): it stays native on every player, DSDPlayer's rules included.
+#   - never lets DSD (dsf, dff) through SqueezeDSP: it stays native on every player, DSDPlayer's rules included.
 
 use strict;
 use warnings;
@@ -28,6 +28,10 @@ my $prefs = preferences('plugin.roomeq');
 
 # inputs SqueezeDSP takes over (its own list), without DSD
 my %PCM_IN = map { $_ => 1 } qw(aac aif alc alcx ape flc hls mov mp3 mp4 mp4x mpc ogg ogf ops spt wav wma wmal wmap wvp);
+
+# DSD stays with Lyrion or DSDPlayer on every player: SqueezeDSP's DSD rules go through ffmpeg (Audio$OS has
+# none), and they would take the place of DSDPlayer's rule of the same name
+my %DSD = map { $_ => 1 } qw(dsf dff wvpx);
 
 my %STASH;          # general native rules taken away: profile => [command, capabilities]
 my $PATCHED = 0;
@@ -67,8 +71,8 @@ sub limit {
 		my ($in, $out, $type, $id) = _split($profile) or next;
 		my $cmd = $ct->{$profile};
 		if (_ours($cmd)) {
-			# SqueezeDSP's own rule: only for the players with an EQ
-			if ($id ne '*' && !$eq->{$id}) { delete $ct->{$profile}; delete $cap->{$profile}; $gone++ }
+			# SqueezeDSP's own rule: only for the players with an EQ, and never for DSD
+			if ($id ne '*' && (!$eq->{$id} || $DSD{$in})) { delete $ct->{$profile}; delete $cap->{$profile}; $gone++ }
 			next;
 		}
 		next unless $PCM_IN{$in};
@@ -126,11 +130,19 @@ sub reload {
 	%STASH = ();
 	Slim::Player::TranscodingHelper::loadConversionTables();
 	for my $profile (keys %keep) {
-		next if exists $ct->{$profile};
+		my ($in) = _split($profile);
+		# a DSD rule of another plugin (DSDPlayer) wins over SqueezeDSP's rule of the same name
+		next if exists $ct->{$profile} && !($DSD{$in} && _ours($ct->{$profile}));
 		$ct->{$profile} = $keep{$profile}[0];
 		$cap->{$profile} = $keep{$profile}[1] if $keep{$profile}[1];
 	}
 	limit();
+	# limit() took SqueezeDSP's DSD rules out; DSDPlayer sets its own again (a rule of the same name was lost)
+	if (defined &Plugins::DSDPlayer::Plugin::setupTranscoder) {
+		for my $client (Slim::Player::Client::clients()) {
+			eval { Plugins::DSDPlayer::Plugin::setupTranscoder($client); 1 } or $log->warn("DSDPlayer: $@");
+		}
+	}
 	return;
 }
 
@@ -247,9 +259,16 @@ sub summary {
 		my %r = (id => $c->id, name => $c->name, eq => $eq->{$id} ? 1 : 0, %{ $applied->{$id} || {} });
 		delete $r{file};
 		for my $in (qw(flc dsf)) {
-			my ($cmd) = grep { defined } map { $ct->{$_} } "$in-$in-*-$id", "$in-$in-*-*", "$in-flc-*-$id", "$in-flc-*-*";
-			$r{$in} = !defined $cmd ? "none" : $cmd eq q{-} ? "native" : _ours($cmd) ? "SqueezeDSP" : substr($cmd, 0, 60);
+			# the player's own format first (prioritizeNative), then its formats in order, as Lyrion goes
+			my @f = $c->formats;
+			my ($cmd) = grep { defined } map { $ct->{"$in-$_-*-$id"} // $ct->{"$in-$_-*-*"} } ((grep { $_ eq $in } @f), @f);
+			$r{$in} = !defined $cmd ? "none" : $cmd eq q{-} ? "native" : _ours($cmd) ? "SqueezeDSP"
+				: $cmd =~ /\[dsdplay\]/ ? "DSDPlayer" : $cmd =~ /^\[(\w+)\]/ ? $1 : substr($cmd, 0, 60);
 		}
+		# for a look at what Lyrion can choose from: the player's formats and the DSD rules it could use
+		$r{formats} = join ' ', $c->formats;
+		$r{dsd_rules} = join ' | ', map { "$_ = " . substr($ct->{$_}, 0, 50) }
+			sort grep { /^(?:dsf|dff)-/ && (/-\*\z/ || /-\Q$id\E\z/) } keys %$ct;
 		push @out, \%r;
 	}
 	my @rules = sort grep { _ours($ct->{$_}) } keys %$ct;
