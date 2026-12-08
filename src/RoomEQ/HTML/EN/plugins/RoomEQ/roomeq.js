@@ -268,7 +268,9 @@
 		var cv = o.cv || $('graph'), dpr = window.devicePixelRatio || 1;
 		var W = cv.clientWidth, H = o.h || Math.round(Math.min(420, Math.max(260, W * 0.5)));
 		cv.style.height = H + 'px';
-		cv.width = W * dpr; cv.height = H * dpr;
+		// a new buffer only when the size changed: Safari on iOS has a small budget for all canvases together
+		var bw = Math.round(W * dpr), bh = Math.round(H * dpr);
+		if (cv.width !== bw || cv.height !== bh) { cv.width = bw; cv.height = bh; }
 		var g = cv.getContext('2d');
 		g.setTransform(dpr, 0, 0, dpr, 0, 0);
 		g.clearRect(0, 0, W, H);
@@ -552,6 +554,7 @@
 		var shape = chs.map(function (ch) { return ch + corr.ch[ch].filters.length; }).join();
 		var box = $('peq');
 		if (!chs.length) {
+			freeCanvases(box);
 			box.innerHTML = '<p class="muted">' + (state.onlyEq ? 'Only measurements made with the correction on are selected. The filters are fitted to '
 				+ 'measurements without it: select some of those too.' : 'No measurements selected.') + '</p>';
 			state.peqShape = '';
@@ -559,6 +562,7 @@
 		}
 		if (shape !== state.peqShape) {
 			state.peqShape = shape;
+			freeCanvases(box);
 			box.innerHTML = chs.map(function (ch) {
 				var r = corr.ch[ch], color = css(ch === 'L' ? '--left' : '--right');
 				var rows = r.filters.map(function (p, i) { return peqRow(ch, p, i); }).join('')
@@ -593,9 +597,16 @@
 		});
 	}
 
+	// a canvas taken out of the page gives its memory back at once (iOS keeps it otherwise, and past its limit
+	// new canvases stay blank)
+	function freeCanvases(box) {
+		box.querySelectorAll('canvas').forEach(function (c) { c.width = 0; c.height = 0; });
+	}
+
 	// while recordings are still being analyzed, a spinner stands in for the correction (no half results)
 	function renderWait(done, total) {
 		state.peqShape = '';
+		freeCanvases($('peq'));
 		$('peq').innerHTML = '<div class="wait"><span class="spin"></span><span class="muted">Analyzing measurements ('
 			+ done + ' of ' + total + ')...</span></div>';
 	}
