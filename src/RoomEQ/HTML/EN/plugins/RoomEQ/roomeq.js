@@ -938,7 +938,7 @@
 			t = (p.paused ? 'Correction paused: DSP is switched off in the SqueezeDSP settings of this player (it plays unprocessed). Set'
 				: 'Correction on') + (p.time ? ' since ' + new Date(p.time * 1000).toLocaleString() : '')
 				+ (p.room ? ', room ' + p.room : '') + (p.target ? ', target ' + p.target : '')
-				+ '. FLAC/PCM: ' + p.flc + ', DSD: ' + p.dsf + '.';
+				+ '. FLAC/PCM: ' + p.flc + ', DSD: ' + p.dsf + (p.ain && p.ain !== 'none' ? ', AudioIn: ' + p.ain : '') + '.';
 		}
 		$('dsp-state').textContent = t;
 	}

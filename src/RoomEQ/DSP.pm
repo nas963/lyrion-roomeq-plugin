@@ -98,6 +98,17 @@ sub limit {
 			$copies++;
 		}
 	}
+	# AudioIn's live input (format "ain": raw 24-bit stereo PCM from audioin-tap) is not a file SqueezeDSP knows;
+	# a player with a correction gets its own rule that puts the PCM through SqueezeDSP instead of flac
+	my $ain = $ct->{'ain-flc-*-*'};
+	if ($ain && $ain =~ /^(\[audioin-tap\]\s+\$URL\$)\s*\|/) {
+		my $tap = $1;
+		for my $id (keys %$eq) {
+			$ct->{"ain-flc-*-$id"} = "$tap | [SqueezeDSP] --bitsin=24 --samplerate=\$SAMPLERATE\$ --channels=2 --formatin=PCM"
+				. " --trackURL=\$URL\$ --Clientid=\"$id\" --bitsout=24 --formatout=FLC";
+			$cap->{"ain-flc-*-$id"} = $cap->{'ain-flc-*-*'} if $cap->{'ain-flc-*-*'};
+		}
+	}
 	$log->info(sprintf('SqueezeDSP limited to %d player(s): %d of its rules off, %d native rules kept per player',
 		scalar keys %$eq, $gone, $copies));
 	return;
@@ -274,12 +285,12 @@ sub summary {
 			my $s = eval { _load_settings($c) };
 			$r{paused} = $s && $s->{Client}{Bypass} && $s->{Client}{Bypass} ne '0' ? 1 : 0;
 		}
-		for my $in (qw(flc dsf)) {
+		for my $in (qw(flc dsf ain)) {
 			# the player's own format first (prioritizeNative), then its formats in order, as Lyrion goes
 			my @f = $c->formats;
 			my ($cmd) = grep { defined } map { $ct->{"$in-$_-*-$id"} // $ct->{"$in-$_-*-*"} } ((grep { $_ eq $in } @f), @f);
 			$r{$in} = !defined $cmd ? "none" : $cmd eq q{-} ? "native" : _ours($cmd) ? "SqueezeDSP"
-				: $cmd =~ /\[dsdplay\]/ ? "DSDPlayer" : $cmd =~ /^\[(\w+)\]/ ? $1 : substr($cmd, 0, 60);
+				: $cmd =~ /\[dsdplay\]/ ? "DSDPlayer" : $cmd =~ /^\[audioin-tap\]/ ? "direct" : $cmd =~ /^\[(\w+)\]/ ? $1 : substr($cmd, 0, 60);
 		}
 		# for a look at what Lyrion can choose from: the player's formats and the DSD rules it could use
 		$r{formats} = join ' ', $c->formats;
