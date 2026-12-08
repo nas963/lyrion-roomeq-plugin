@@ -441,7 +441,7 @@
 			{ db: c.meas, color: color, alpha: 0.4, width: 1.2 },
 			{ db: c.db, color: css('--eq'), alpha: 0.9, width: 1.5 },
 			{ db: corrected, color: color, alpha: 1, width: 2.2 }
-		], null, { cv: cv, h: EDIT_H, y: y });
+		].concat(c.eqMeas ? [{ db: c.eqMeas, color: color, alpha: 1, width: 2.2, dash: [2, 3] }] : []), null, { cv: cv, h: EDIT_H, y: y });
 		var g = geo.g;
 		g.save();
 		g.strokeStyle = css('--axis'); g.globalAlpha = 0.6; g.setLineDash([2, 3]);
@@ -551,7 +551,12 @@
 		var chs = ['L', 'R'].filter(function (ch) { return corr && corr.ch[ch]; });
 		var shape = chs.map(function (ch) { return ch + corr.ch[ch].filters.length; }).join();
 		var box = $('peq');
-		if (!chs.length) { box.innerHTML = '<p class="muted">No measurements selected.</p>'; state.peqShape = ''; return; }
+		if (!chs.length) {
+			box.innerHTML = '<p class="muted">' + (state.onlyEq ? 'Only measurements made with the correction on are selected. The filters are fitted to '
+				+ 'measurements without it: select some of those too.' : 'No measurements selected.') + '</p>';
+			state.peqShape = '';
+			return;
+		}
 		if (shape !== state.peqShape) {
 			state.peqShape = shape;
 			box.innerHTML = chs.map(function (ch) {
@@ -595,11 +600,45 @@
 			+ done + ' of ' + total + ')...</span></div>';
 	}
 
+	function addDb(a, b) { var o = new Float64Array(a.length); for (var j = 0; j < a.length; j++) o[j] = a[j] + b[j]; return o; }
+
+	function mean200(a) {
+		var s = 0, n = 0;
+		for (var j = 0; j < GRID.length; j++) if (GRID[j] >= 200 && GRID[j] <= 2000) { s += a[j]; n++; }
+		return n ? s / n : 0;
+	}
+
+	// Measurements made with the correction on, averaged per channel, in dB. They are lined up with the
+	// expected corrected response (pred(ch), same scale) over 200 Hz - 2 kHz, one shift for both channels:
+	// SqueezeDSP changes the overall level, the balance between the channels stays as measured.
+	function withEq(eqs, frac, pred) {
+		var raw = {}, out = {}, d = 0, n = 0, own = 0;
+		['L', 'R'].forEach(function (ch) {
+			var list = eqs.filter(function (m) { return m.channel === ch; });
+			if (!list.length) return;
+			var a = new Float64Array(GRID.length);
+			list.forEach(function (m) {
+				var p = smoothed(state.cache[m.id].sp, frac, !calibratedMic(m));
+				for (var j = 0; j < a.length; j++) a[j] += p[j] / list.length;
+			});
+			for (var j = 0; j < a.length; j++) a[j] = 10 * Math.log10(a[j] + 1e-30);
+			raw[ch] = a;
+			own += mean200(a);
+			var p = pred(ch);
+			if (p) { d += mean200(a) - mean200(p); n++; }
+		});
+		var keys = Object.keys(raw), shift = n ? d / n : own / (keys.length || 1);
+		keys.forEach(function (ch) { var a = raw[ch]; for (var j = 0; j < a.length; j++) a[j] -= shift; out[ch] = a; });
+		return out;
+	}
+
 	function render() {
 		var st = state.status;
 		if (!st) return;
 		var frac = +$('smooth').value;
-		var sel = roomMs().filter(function (m) { return state.checked[m.id] !== false && state.cache[m.id]; });
+		var all = roomMs().filter(function (m) { return state.checked[m.id] !== false && state.cache[m.id]; });
+		// measured through the correction: they check it, the fit uses only the others
+		var sel = all.filter(function (m) { return !m.eq; }), eqs = all.filter(function (m) { return m.eq; });
 		var byCh = { L: [], R: [] };
 		sel.forEach(function (m) { byCh[m.channel].push(smoothed(state.cache[m.id].sp, frac, !calibratedMic(m))); });
 		var avg = {}, ref = 0, refN = 0;
@@ -625,9 +664,20 @@
 		if (ready < want.length) renderWait(ready, want.length);
 		else {
 			corr = refN ? corrections(selCh, off) : null;
+			if (corr) {
+				var eqFit = withEq(eqs, FIT_FRAC, function (ch) { return corr.ch[ch] && addDb(corr.ch[ch].meas, corr.ch[ch].db); });
+				['L', 'R'].forEach(function (ch) { if (corr.ch[ch]) corr.ch[ch].eqMeas = eqFit[ch]; });
+			}
+			state.onlyEq = !sel.length && eqs.length > 0;
 			renderPeq(corr);
 		}
 		var showC = corr && $('showcorr').checked;
+		var eqShow = withEq(eqs, frac, function (ch) {
+			return avg[ch] ? (corr && corr.ch[ch] ? addDb(toDb(avg[ch]), corr.ch[ch].db) : toDb(avg[ch])) : null;
+		});
+		['L', 'R'].forEach(function (ch) {
+			if (eqShow[ch]) curves.push({ db: eqShow[ch], color: color[ch], alpha: 1, width: 2.2, dash: [2, 3] });
+		});
 		['L', 'R'].forEach(function (ch) {
 			if (byCh[ch].length > 1 && !showC) byCh[ch].forEach(function (p) { curves.push({ db: toDb(p), color: color[ch], alpha: 0.35, width: 1 }); });
 			if (!avg[ch]) return;
@@ -647,6 +697,8 @@
 			if (avg[ch]) leg.push('<span><i style="background:' + color[ch] + '"></i>' + (ch === 'L' ? 'Left' : 'Right')
 				+ (showC ? ' (thin: measured, thick: corrected)' : byCh[ch].length > 1 ? ' (average of ' + byCh[ch].length + ', thin: positions)' : '') + '</span>');
 		});
+		if (eqs.length) leg.push('<span><i style="background:none;border-top:2px dotted ' + css('--fg') + '"></i>Measured with the correction on ('
+			+ eqs.length + ', not used for the fit)</span>');
 		if (showC) leg.push('<span><i style="background:none;border-top:2px dashed ' + css('--fg') + '"></i>Target: '
 			+ esc(PEQ.TARGETS[$('target').value].name) + '</span>');
 		if (modes) {
@@ -672,7 +724,8 @@
 			var c = state.cache[m.id], pk = c ? c.peakDb : null;
 			var bad = pk != null && (pk > -1 || pk < -40);
 			return '<tr><td><input type="checkbox" data-id="' + esc(m.id) + '"' + (state.checked[m.id] !== false ? ' checked' : '') + '></td>'
-				+ '<td>' + esc(fmtTime(m.id)) + '</td><td>' + esc(m.channel) + '</td><td><input class="pos" type="text" maxlength="40" data-pos="' + esc(m.id)
+				+ '<td>' + esc(fmtTime(m.id)) + '</td><td>' + esc(m.channel) + (m.eq ? ' <span class="tag" title="Measured with the correction on' + esc(m.eq.target ? ' (' + m.eq.target + ')' : '')
+					+ ': shown dotted, not used for the fit">EQ</span>' : '') + '</td><td><input class="pos" type="text" maxlength="40" data-pos="' + esc(m.id)
 					+ '" value="' + esc(m.label) + '" placeholder="add position" aria-label="Position"></td>'
 				+ '<td>' + esc(m.level) + '</td><td' + (bad ? ' class="bad"' : '') + '>' + (pk == null ? '...' : pk.toFixed(1)) + '</td>'
 				+ '<td>' + esc((m.device === 'browser' ? 'device: ' : 'server: ') + (m.device_name || '')) + (calibratedMic(m) && state.cal ? ' (cal)' : '') + '</td>'

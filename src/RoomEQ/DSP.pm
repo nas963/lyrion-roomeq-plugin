@@ -247,6 +247,17 @@ sub off {
 	return undef;
 }
 
+# The correction a sweep on this player plays through now: { time, target, room, left, right } or undef
+# (no correction, or DSP switched off in SqueezeDSP's settings)
+sub measured_with {
+	my ($client) = @_;
+	return undef unless $PATCHED && players()->{ lc $client->id };
+	my $s = eval { _load_settings($client) };
+	return undef if !$s || ($s->{Client}{Bypass} && $s->{Client}{Bypass} ne '0');
+	my $a = ($prefs->get('dspApplied') || {})->{ lc $client->id } || {};
+	return { map { defined $a->{$_} ? ($_ => $a->{$_}) : () } qw(time target room left right fmax boost) };
+}
+
 # For each connected player: the rule Lyrion would use first for a FLAC and a DSF file (the format of the
 # same name first, prioritizeNative), as "native", "SqueezeDSP" or the command.
 sub summary {

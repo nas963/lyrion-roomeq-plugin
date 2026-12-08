@@ -339,6 +339,9 @@ sub _cli_measure {
 			device_name => $dev->{name}, rate => Plugins::RoomEQ::Sweep::RATE + 0,
 			channels => $remote ? 1 : Plugins::RoomEQ::Devices::channels_for($dev) + 0,
 			sweep => "$ch-$att", pre => Plugins::RoomEQ::Sweep::PRE_S, sweep_s => Plugins::RoomEQ::Sweep::SWEEP_S,
+			# the sweep plays through the player's correction, if it has one: such a measurement checks the
+			# correction and is not used to fit one
+			(map { (eq => $_) } grep { defined } Plugins::RoomEQ::DSP::measured_with($client)),
 		},
 		last => $RUN{last},
 	);
