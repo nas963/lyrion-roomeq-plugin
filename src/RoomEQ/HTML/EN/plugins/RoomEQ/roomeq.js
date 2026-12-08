@@ -871,7 +871,8 @@
 		$('dsp-live').disabled = !(p && p.eq);
 		var t = 'Not corrected: plays natively.';
 		if (p && p.eq) {
-			t = 'Correction on' + (p.time ? ' since ' + new Date(p.time * 1000).toLocaleString() : '')
+			t = (p.paused ? 'Correction paused: DSP is switched off in the SqueezeDSP settings of this player (it plays unprocessed). Set'
+				: 'Correction on') + (p.time ? ' since ' + new Date(p.time * 1000).toLocaleString() : '')
 				+ (p.room ? ', room ' + p.room : '') + (p.target ? ', target ' + p.target : '')
 				+ '. FLAC/PCM: ' + p.flc + ', DSD: ' + p.dsf + '.';
 		}
@@ -1224,4 +1225,6 @@
 	window.RoomEQ = { parseWav: parseWav, impulse: impulse, spectrum: spectrum, smoothed: smoothed, GRID: GRID, state: state };
 
 	loadCal().then(refresh).then(dspRefresh);
+	// back on the page (maybe from SqueezeDSP's settings): its state again
+	document.addEventListener('visibilitychange', function () { if (!document.hidden) dspRefresh(); });
 })();

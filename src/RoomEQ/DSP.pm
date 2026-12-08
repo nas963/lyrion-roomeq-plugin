@@ -258,6 +258,11 @@ sub summary {
 		my $id = lc $c->id;
 		my %r = (id => $c->id, name => $c->name, eq => $eq->{$id} ? 1 : 0, %{ $applied->{$id} || {} });
 		delete $r{file};
+		# DSP switched off in SqueezeDSP's own settings: the player still goes through it, unprocessed
+		if ($r{eq} && $PATCHED) {
+			my $s = eval { _load_settings($c) };
+			$r{paused} = $s && $s->{Client}{Bypass} && $s->{Client}{Bypass} ne '0' ? 1 : 0;
+		}
 		for my $in (qw(flc dsf)) {
 			# the player's own format first (prioritizeNative), then its formats in order, as Lyrion goes
 			my @f = $c->formats;
