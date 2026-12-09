@@ -77,6 +77,9 @@ sub data_dir {
 sub cal_file { catfile(Slim::Utils::OSDetect::dirsFor('prefs'), 'roomeq-cal.txt') }
 
 sub rec_file { catfile(data_dir(), 'rec', "$_[0].wav") }
+sub spec_file { catfile(data_dir(), 'rec', "$_[0].s" . ($_[1] + 0) . '.spec') }
+# a measurement's files: the recording, its meta, its analyses
+sub _rec_files { my ($id) = @_; return (rec_file($id), catfile(data_dir(), 'rec', "$id.json"), glob(catfile(data_dir(), 'rec', "$id.s*.spec"))) }
 
 # Sweep file for channel L/R and attenuation (positive dB); made once.
 sub sweep_file {
@@ -133,6 +136,7 @@ sub initPlugin {
 		device  => [ 0, 0, 1, \&_cli_device ],
 		room    => [ 0, 0, 1, \&_cli_room ],
 		corr    => [ 0, 0, 1, \&_cli_corr ],
+		spec    => [ 0, 0, 1, \&_cli_spec ],
 		preset  => [ 0, 0, 1, \&_cli_preset ],
 		calset  => [ 0, 0, 1, \&_cli_calset ],
 		calget  => [ 0, 1, 1, \&_cli_calget ],
@@ -142,7 +146,7 @@ sub initPlugin {
 	);
 	Slim::Control::Request::addDispatch([ 'roomeq', $_ ], $cmd{$_}) for keys %cmd;
 	Plugins::RoomEQ::DSP::started();
-	Plugins::RoomEQ::Web->init(rec_file => \&rec_file, sweep_file => \&sweep_file);
+	Plugins::RoomEQ::Web->init(rec_file => \&rec_file, spec_file => \&spec_file, sweep_file => \&sweep_file);
 	$log->info("RoomEQ $VERSION, data in " . data_dir());
 	_start_https();
 	return;
@@ -261,7 +265,7 @@ sub _cli_room {
 		return _done($request, 'last_room') if @$list < 2;
 		for my $m (@{ measurements() }) {
 			next unless $m->{room} eq $id;
-			unlink rec_file($m->{id}), catfile(data_dir(), 'rec', "$m->{id}.json");
+			unlink _rec_files($m->{id});
 		}
 		$list = [ grep { $_->{id} ne $id } @$list ];
 		_save_rooms($list);
@@ -306,6 +310,23 @@ sub _cli_corr {
 	_done($request);
 }
 
+
+# roomeq spec id:<id> v:<analysis version> b64:<data>: the page's analysis of a recording, kept so the next page
+# (or another browser) loads it instead of analyzing the recording again
+sub _cli_spec {
+	my ($request) = @_;
+	my $id = _param($request, 'id') // '';
+	my $v = _param($request, 'v') // '';
+	return _done($request, 'bad_spec') unless $id =~ /^\d{8}-\d{6}\z/ && -f rec_file($id) && $v =~ /^\d{1,3}\z/;
+	my $data = MIME::Base64::decode_base64(_param($request, 'b64') // '');
+	return _done($request, 'bad_spec') unless length($data) > 16 && length($data) < 2_000_000 && substr($data, 0, 4) eq 'RQS1';
+	my $f = spec_file($id, $v);
+	open my $fh, '>:raw', "$f.tmp" or return _done($request, 'write_failed');
+	print $fh $data;
+	close $fh;
+	rename "$f.tmp", $f;
+	_done($request);
+}
 # correction settings from the page (base64 JSON), only known fields and sane values; undef if unusable
 sub _corr_clean {
 	my ($b64) = @_;
@@ -520,7 +541,7 @@ sub _cli_delete {
 	my @ids = grep { /^\d{8}-\d{6}\z/ } split /,/, (_param($request, 'id') // '');
 	return _done($request, 'bad_id') unless @ids;
 	for my $id (@ids) {
-		unlink rec_file($id), catfile(data_dir(), 'rec', "$id.json");
+		unlink _rec_files($id);
 	}
 	_done($request, undef, deleted => scalar @ids);
 }

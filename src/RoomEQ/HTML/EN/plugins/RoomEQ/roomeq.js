@@ -203,8 +203,48 @@
 		});
 	}
 
+	// Analysis results are kept on the server ("RQS1", then df, peak dB, delay, 0 as float32, then the power of each
+	// FFT bin as float32), so a page loads them instead of fetching and analyzing every recording again.
+	// SPEC_V changes when the analysis does (older results are then not used).
+	var SPEC_V = 1;
+
+	function specPack(res) {
+		var sp = res.sp, n = sp.half + 1, buf = new ArrayBuffer(20 + 4 * n), h = new Float32Array(buf, 4, 4), p = new Float32Array(buf, 20, n);
+		new Uint8Array(buf, 0, 4).set([82, 81, 83, 49]);
+		h[0] = sp.df; h[1] = res.peakDb; h[2] = res.delay || 0;
+		for (var i = 0; i < n; i++) p[i] = sp.cum[i + 1] - sp.cum[i];
+		return buf;
+	}
+
+	function specUnpack(buf) {
+		if (buf.byteLength < 24 || String.fromCharCode.apply(null, new Uint8Array(buf, 0, 4)) !== 'RQS1') return null;
+		var h = new Float32Array(buf, 4, 4), n = (buf.byteLength - 20) / 4, p = new Float32Array(buf, 20, n);
+		var cum = new Float64Array(n + 2);
+		for (var i = 0; i < n; i++) cum[i + 1] = cum[i] + p[i];
+		cum[n + 1] = cum[n];
+		return { sp: { cum: cum, df: h[0], half: n - 1 }, peakDb: h[1], delay: h[2] };
+	}
+
+	function specB64(buf) {
+		var u = new Uint8Array(buf), s = '';
+		for (var i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+		return btoa(s);
+	}
+
 	function analyze(m) {
 		if (state.cache[m.id]) return Promise.resolve(state.cache[m.id]);
+		return fetch('/plugins/RoomEQ/rec/' + m.id + '.s' + SPEC_V + '.spec').then(function (r) {
+			return r.ok ? r.arrayBuffer().then(specUnpack) : null;
+		}).catch(function () { return null; }).then(function (res) {
+			if (res) { state.cache[m.id] = res; return res; }
+			return analyzeRec(m).then(function (res) {
+				rpc('', ['roomeq', 'spec', 'id:' + m.id, 'v:' + SPEC_V, 'b64:' + specB64(specPack(res))]);
+				return res;
+			});
+		});
+	}
+
+	function analyzeRec(m) {
 		var sweepName = m.sweep;
 		return Promise.all([
 			fetch('/plugins/RoomEQ/rec/' + m.id + '.wav').then(function (r) {
