@@ -341,24 +341,51 @@
 		return { target: $('target').value, fmax: +$('fmax').value, maxBoost: +$('boost').value, count: +$('count').value };
 	}
 
+	// The settings live with the room on the server, so every browser shows (and applies) the same.
+	// t (save time) tells a newer save from another browser from an older answer to our own.
 	function corrSave() {
 		var r = curRoom();
 		if (!r) return;
 		var o = corrOpts();
 		o.manual = state.manual;
-		try { localStorage.setItem('roomeq.corr.' + r.id, JSON.stringify(o)); } catch (e) { /* private mode */ }
+		o.t = Date.now();
+		r.corr = o;
+		state.corrT = o.t;
+		clearTimeout(state.corrSaveT);
+		state.corrSaving = true;
+		state.corrSaveT = setTimeout(function () {
+			var b64 = btoa(unescape(encodeURIComponent(JSON.stringify(o))));
+			rpc('', ['roomeq', 'corr', 'room:' + r.id, 'b64:' + b64]).then(function () { state.corrSaving = false; },
+				function () { state.corrSaving = false; msg('Could not save the correction settings', 'err'); });
+		}, 400);
 	}
 
 	function corrLoad() {
 		var r = curRoom(), o = null;
-		if (!r || state.corrRoom === r.id) return;
+		if (!r) return;
+		if (state.corrRoom === r.id) {
+			// changed in another browser: take it over, unless an edit of ours is still on its way
+			if (!r.corr || state.corrSaving || edit.i >= 0 || !(+r.corr.t > (state.corrT || 0))) return;
+		}
 		state.corrRoom = r.id;
-		try { o = JSON.parse(localStorage.getItem('roomeq.corr.' + r.id) || 'null'); } catch (e) { /* private mode */ }
+		o = r.corr;
+		if (!o) {
+			// settings from before they were kept on the server: this browser's copy, if any, goes there
+			try { o = JSON.parse(localStorage.getItem('roomeq.corr.' + r.id) || 'null'); } catch (e) { /* private mode */ }
+		}
 		o = o || { target: 'harman', fmax: 500, maxBoost: 0, count: 8 };
+		// the server's preferences may give numbers back as text
+		var man = {};
+		Object.keys(o.manual || {}).forEach(function (ch) {
+			man[ch] = (o.manual[ch] || []).map(function (p) { return { f: +p.f, g: +p.g, q: +p.q }; });
+		});
+		o = { target: o.target, fmax: +o.fmax, maxBoost: +o.maxBoost, count: +o.count, manual: man, t: +o.t || 0 };
 		$('target').value = o.target; $('fmax').value = String(o.fmax);
 		$('boost').value = String(o.maxBoost); $('count').value = String(o.count);
 		state.manual = o.manual || {};
+		state.corrT = o.t || 0;
 		state.prevOpts = corrOpts();
+		if (!r.corr) corrSave();
 	}
 
 	// fit per channel, remembered until the measurements or the settings change
@@ -1088,6 +1115,10 @@
 			if (room.player && (st.players || []).some(function (p) { return p.id === room.player; })) ps.value = room.player;
 			state.roomId = st.room;
 			render();
+		} else {
+			// the correction settings were changed in another browser
+			var rc = (curRoom() || {}).corr;
+			if (rc && +rc.t > (state.corrT || 0) && !state.corrSaving && edit.i < 0) render();
 		}
 		$('calstate').textContent = st.calibrated ? (state.calInfo || 'Calibration loaded.') : 'No calibration file loaded.';
 		$('calstate').className = st.calibrated ? 'ok' : 'muted';
@@ -1290,5 +1321,5 @@
 
 	loadCal().then(refresh).then(dspRefresh);
 	// back on the page (maybe from SqueezeDSP's settings): its state again
-	document.addEventListener('visibilitychange', function () { if (!document.hidden) dspRefresh(); });
+	document.addEventListener('visibilitychange', function () { if (!document.hidden) { dspRefresh(); if (!state.status || state.status.state !== 'measuring') refresh(); } });
 })();

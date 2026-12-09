@@ -132,6 +132,7 @@ sub initPlugin {
 		label   => [ 0, 0, 1, \&_cli_label ],
 		device  => [ 0, 0, 1, \&_cli_device ],
 		room    => [ 0, 0, 1, \&_cli_room ],
+		corr    => [ 0, 0, 1, \&_cli_corr ],
 		calset  => [ 0, 0, 1, \&_cli_calset ],
 		calget  => [ 0, 1, 1, \&_cli_calget ],
 		dsp     => [ 0, 1, 1, \&_cli_dsp ],
@@ -283,6 +284,47 @@ sub _cli_room {
 	_done($request, undef, room => current_room()->{id});
 }
 
+
+# roomeq corr room:<id> b64:<base64 JSON> | clear:1 (forget them): the correction settings of a room (target, range, boost, filter count,
+# filters edited by hand), kept with the room so every browser shows the same; t is the page's save time (ms)
+sub _cli_corr {
+	my ($request) = @_;
+	my $id = _param($request, 'room') // '';
+	if (_param($request, 'clear')) {
+		_save_rooms([ map { my %r = %$_; delete $r{corr} if $r{id} eq $id; \%r } @{ rooms() } ]);
+		return _done($request);
+	}
+	my $b64 = _param($request, 'b64') // '';
+	return _done($request, 'bad_corr') if length($b64) > 100_000;
+	my $o = eval { _json()->decode(MIME::Base64::decode_base64($b64)) };
+	return _done($request, 'bad_corr') unless ref $o eq 'HASH';
+	my $num = sub { my ($v, $lo, $hi) = @_; defined $v && $v =~ /^-?\d+(?:\.\d+)?\z/ && $v >= $lo && $v <= $hi ? $v + 0 : undef };
+	my %c = (
+		target   => (($o->{target} // '') =~ /^[\w-]{1,32}\z/ ? $o->{target} : 'harman'),
+		fmax     => $num->($o->{fmax}, 50, 20000) // 500,
+		maxBoost => $num->($o->{maxBoost}, 0, 24) // 0,
+		count    => $num->($o->{count}, 1, 32) // 8,
+		t        => $num->($o->{t}, 0, 1e15) // 0,
+		manual   => {},
+	);
+	my $man = ref $o->{manual} eq 'HASH' ? $o->{manual} : {};
+	for my $ch (grep { exists $man->{$_} } qw(L R)) {
+		my @f;
+		for my $x (ref $man->{$ch} eq 'ARRAY' ? @{ $man->{$ch} } : ()) {
+			next unless ref $x eq 'HASH';
+			my ($f, $g, $q) = ($num->($x->{f}, 10, 30000), $num->($x->{g}, -40, 40), $num->($x->{q}, 0.05, 50));
+			push @f, { f => $f, g => $g, q => $q } if defined $f && defined $g && defined $q;
+			last if @f >= 32;
+		}
+		$c{manual}{$ch} = \@f;
+	}
+	my $all = [ map { {%$_} } @{ rooms() } ];
+	my ($r) = grep { $_->{id} eq $id } @$all;
+	return _done($request, 'no_room') unless $r;
+	$r->{corr} = \%c;
+	_save_rooms($all);
+	_done($request);
+}
 
 sub _cli_measure {
 	my ($request) = @_;
