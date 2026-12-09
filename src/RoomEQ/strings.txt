@@ -2,4 +2,4 @@ PLUGIN_ROOMEQ
 	EN	Room EQ
 
 PLUGIN_ROOMEQ_DESC
-	EN	Measure the room response of a player with a USB measurement microphone on the server.
+	EN	Measure the room response of a player (USB measurement microphone or a phone) and correct it per channel through SqueezeDSP.

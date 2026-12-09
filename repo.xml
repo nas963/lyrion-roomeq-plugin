@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<extensions>
+  <details>
+    <title lang="EN">Room EQ</title>
+  </details>
+  <plugins>
+    <plugin name="RoomEQ" version="0.1.0" target="unix" minTarget="9.0" maxTarget="*">
+      <title lang="EN">Room EQ</title>
+      <desc lang="EN">Measure the room response of a player (USB measurement microphone or a phone) and correct it per channel through SqueezeDSP.</desc>
+      <creator>nas963</creator>
+      <category>tools</category>
+      <link>https://github.com/nas963/lyrion-roomeq-plugin</link>
+      <url>https://github.com/nas963/lyrion-roomeq-plugin/releases/download/v0.1.0/RoomEQ-0.1.0.zip</url>
+      <sha>bd76a7fbd25d8c3e0010f399a571896c8463568e</sha>
+    </plugin>
+  </plugins>
+</extensions>
