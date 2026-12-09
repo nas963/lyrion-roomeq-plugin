@@ -7,7 +7,7 @@ const path = require('path');
 
 const el = () => ({ addEventListener() {}, style: {}, dataset: {}, value: '6', hidden: false, textContent: '', innerHTML: '' });
 global.window = { addEventListener() {} };
-global.document = { getElementById: el, body: { dataset: {} }, documentElement: {} };
+global.document = { getElementById: el, addEventListener() {}, body: { dataset: {} }, documentElement: {} };
 global.fetch = () => new Promise(() => {});
 global.getComputedStyle = () => ({ getPropertyValue: () => '' });
 eval(fs.readFileSync(path.join(__dirname, '../src/RoomEQ/HTML/EN/plugins/RoomEQ/roomeq.js'), 'utf8'));
