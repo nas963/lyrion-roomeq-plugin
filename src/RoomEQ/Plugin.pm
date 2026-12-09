@@ -133,6 +133,7 @@ sub initPlugin {
 		device  => [ 0, 0, 1, \&_cli_device ],
 		room    => [ 0, 0, 1, \&_cli_room ],
 		corr    => [ 0, 0, 1, \&_cli_corr ],
+		preset  => [ 0, 0, 1, \&_cli_preset ],
 		calset  => [ 0, 0, 1, \&_cli_calset ],
 		calget  => [ 0, 1, 1, \&_cli_calget ],
 		dsp     => [ 0, 1, 1, \&_cli_dsp ],
@@ -296,8 +297,21 @@ sub _cli_corr {
 	}
 	my $b64 = _param($request, 'b64') // '';
 	return _done($request, 'bad_corr') if length($b64) > 100_000;
+	my $c = _corr_clean($b64) or return _done($request, 'bad_corr');
+	my $all = [ map { {%$_} } @{ rooms() } ];
+	my ($r) = grep { $_->{id} eq $id } @$all;
+	return _done($request, 'no_room') unless $r;
+	$r->{corr} = $c;
+	_save_rooms($all);
+	_done($request);
+}
+
+# correction settings from the page (base64 JSON), only known fields and sane values; undef if unusable
+sub _corr_clean {
+	my ($b64) = @_;
+	return undef if length($b64) > 100_000;
 	my $o = eval { _json()->decode(MIME::Base64::decode_base64($b64)) };
-	return _done($request, 'bad_corr') unless ref $o eq 'HASH';
+	return undef unless ref $o eq 'HASH';
 	my $num = sub { my ($v, $lo, $hi) = @_; defined $v && $v =~ /^-?\d+(?:\.\d+)?\z/ && $v >= $lo && $v <= $hi ? $v + 0 : undef };
 	my %c = (
 		target   => (($o->{target} // '') =~ /^[\w-]{1,32}\z/ ? $o->{target} : 'harman'),
@@ -318,10 +332,31 @@ sub _cli_corr {
 		}
 		$c{manual}{$ch} = \@f;
 	}
+	return \%c;
+}
+
+# roomeq preset room:<id> save:<name> b64:<base64 JSON> | delete:<name>: named correction settings of a room
+# (a room is one player in one place), e.g. "Harman", "Flat", "Night"; saving a name that exists replaces it
+sub _cli_preset {
+	my ($request) = @_;
+	my $id = _param($request, 'room') // '';
 	my $all = [ map { {%$_} } @{ rooms() } ];
 	my ($r) = grep { $_->{id} eq $id } @$all;
 	return _done($request, 'no_room') unless $r;
-	$r->{corr} = \%c;
+	my @list = grep { ref $_ eq 'HASH' } @{ ref $r->{presets} eq 'ARRAY' ? $r->{presets} : [] };
+	if (defined(my $name = _param($request, 'save'))) {
+		$name =~ s/^\s+|\s+\z//g;
+		$name = substr($name, 0, 40);
+		return _done($request, 'bad_name') unless length $name;
+		my $c = _corr_clean(_param($request, 'b64') // '') or return _done($request, 'bad_corr');
+		delete $c->{t};
+		my $new = !grep { $_->{name} eq $name } @list;
+		return _done($request, 'too_many') if $new && @list >= 20;
+		@list = $new ? (@list, { name => $name, corr => $c }) : map { $_->{name} eq $name ? { name => $name, corr => $c } : $_ } @list;
+	} elsif (defined(my $del = _param($request, 'delete'))) {
+		@list = grep { $_->{name} ne $del } @list;
+	}
+	$r->{presets} = \@list;
 	_save_rooms($all);
 	_done($request);
 }

@@ -351,6 +351,7 @@
 		o.t = Date.now();
 		r.corr = o;
 		state.corrT = o.t;
+		presetsShow();
 		clearTimeout(state.corrSaveT);
 		state.corrSaving = true;
 		state.corrSaveT = setTimeout(function () {
@@ -386,6 +387,73 @@
 		state.corrT = o.t || 0;
 		state.prevOpts = corrOpts();
 		if (!r.corr) corrSave();
+		presetsShow();
+	}
+
+	// ---------- presets: named correction settings of the room ----------
+
+	// what makes two settings the same (a channel edited by hand to no filters is not the automatic fit)
+	function corrKey(o) {
+		var m = o.manual || {};
+		return JSON.stringify([o.target, +o.fmax, +o.maxBoost, +o.count, ['L', 'R'].map(function (ch) {
+			return m[ch] ? m[ch].map(function (p) { return [(+p.f).toFixed(1), (+p.g).toFixed(1), (+p.q).toFixed(2)]; }) : null;
+		})]);
+	}
+
+	function curOpts() { var o = corrOpts(); o.manual = state.manual; return o; }
+
+	// the preset the settings now are, if any
+	function presetNow() {
+		var r = curRoom() || {}, k = corrKey(curOpts());
+		return (r.presets || []).filter(function (p) { return corrKey(p.corr) === k; })[0];
+	}
+
+	function presetsShow() {
+		var r = curRoom() || {}, list = r.presets || [], now = presetNow(), sel = $('preset');
+		if (document.activeElement === sel) return;
+		sel.innerHTML = (now ? '' : '<option value="">(not saved)</option>')
+			+ list.map(function (p) { return '<option value="' + esc(p.name) + '">' + esc(p.name) + '</option>'; }).join('');
+		sel.value = now ? now.name : '';
+		sel.disabled = !list.length;
+		$('preset-del').disabled = !now;
+	}
+
+	function presetUse(name) {
+		var r = curRoom() || {}, p = (r.presets || []).filter(function (x) { return x.name === name; })[0];
+		if (!p) return presetsShow();
+		if (!presetNow() && (state.manual.L || state.manual.R) && !confirm('The filters you edited by hand are not saved as a preset. Replace them?')) return presetsShow();
+		var o = p.corr, man = {};
+		Object.keys(o.manual || {}).forEach(function (ch) {
+			man[ch] = (o.manual[ch] || []).map(function (x) { return { f: +x.f, g: +x.g, q: +x.q }; });
+		});
+		$('target').value = o.target; $('fmax').value = String(+o.fmax);
+		$('boost').value = String(+o.maxBoost); $('count').value = String(+o.count);
+		state.manual = man;
+		state.prevOpts = corrOpts();
+		corrSave();
+		render();
+		// the player of this room plays with a correction: it gets the preset at once
+		var d = state.dsp || {}, pl = (d.players || []).filter(function (x) { return x.id === $('player').value; })[0];
+		if (pl && pl.eq) dspApply();
+	}
+
+	function presetSave() {
+		var r = curRoom();
+		if (!r) return;
+		var now = presetNow(), name = prompt('Name for these correction settings (a name that exists is replaced):', now ? now.name : '');
+		if (name === null || !(name = name.trim())) return;
+		var o = curOpts();
+		rpc('', ['roomeq', 'preset', 'room:' + r.id, 'save:' + name, 'b64:' + btoa(unescape(encodeURIComponent(JSON.stringify(o))))])
+			.then(function (res) {
+				if (res.error) msg(res.error === 'too_many' ? 'A room keeps at most 20 presets.' : 'Could not save the preset: ' + res.error, 'err');
+				return refresh();
+			}).then(presetsShow);
+	}
+
+	function presetDelete() {
+		var r = curRoom(), now = presetNow();
+		if (!r || !now || !confirm('Delete the preset "' + now.name + '"? The settings in use stay as they are.')) return;
+		rpc('', ['roomeq', 'preset', 'room:' + r.id, 'delete:' + now.name]).then(refresh).then(presetsShow);
 	}
 
 	// fit per channel, remembered until the measurements or the settings change
@@ -964,7 +1032,7 @@
 		if (p && p.eq) {
 			t = (p.paused ? 'Correction paused: DSP is switched off in the SqueezeDSP settings of this player (it plays unprocessed). Set'
 				: 'Correction on') + (p.time ? ' since ' + new Date(p.time * 1000).toLocaleString() : '')
-				+ (p.room ? ', room ' + p.room : '') + (p.target ? ', target ' + p.target : '')
+				+ (p.room ? ', room ' + p.room : '') + (p.preset ? ', preset ' + p.preset : '') + (p.target ? ', target ' + p.target : '')
 				+ '. FLAC/PCM: ' + p.flc + ', DSD: ' + p.dsf + (p.ain && p.ain !== 'none' ? ', AudioIn: ' + p.ain : '') + '.';
 		}
 		$('dsp-state').textContent = t;
@@ -982,7 +1050,7 @@
 		pre = pre > 0 ? -Math.ceil(pre * 10) / 10 : 0;
 		var r = curRoom() || {}, o = corrOpts();
 		var info = {
-			room: r.name, fmax: o.fmax, boost: o.maxBoost,
+			room: r.name, fmax: o.fmax, boost: o.maxBoost, preset: (presetNow() || {}).name,
 			target: PEQ.TARGETS[o.target].name + ((corr.ch.L && corr.ch.L.manual) || (corr.ch.R && corr.ch.R.manual) ? ' (edited by hand)' : ''),
 			left: corr.ch.L ? PEQ.rewText(corr.ch.L.filters) : '', right: corr.ch.R ? PEQ.rewText(corr.ch.R.filters) : ''
 		};
@@ -1119,6 +1187,7 @@
 			// the correction settings were changed in another browser
 			var rc = (curRoom() || {}).corr;
 			if (rc && +rc.t > (state.corrT || 0) && !state.corrSaving && edit.i < 0) render();
+			presetsShow();
 		}
 		$('calstate').textContent = st.calibrated ? (state.calInfo || 'Calibration loaded.') : 'No calibration file loaded.';
 		$('calstate').className = st.calibrated ? 'ok' : 'muted';
@@ -1213,6 +1282,9 @@
 		});
 	});
 	$('showcorr').addEventListener('change', render);
+	$('preset').addEventListener('change', function () { var v = this.value; this.blur(); presetUse(v); });
+	$('preset-save').addEventListener('click', presetSave);
+	$('preset-del').addEventListener('click', presetDelete);
 	$('dsp-apply').addEventListener('click', dspApply);
 	$('dsp-off').addEventListener('click', dspOff);
 	$('player').addEventListener('change', dspShow);
