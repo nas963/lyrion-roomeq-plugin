@@ -28,14 +28,17 @@ Bug reports: [GitHub issues](https://github.com/nas963/lyrion-roomeq-plugin/issu
     microphones are not calibrated and are weak in the deep bass).
 - **SqueezeDSP** (from the Lyrion plugin list) to apply the correction. Measuring works without it.
 
+Tested with a miniDSP UMIK-1 on the server (Linux, Lyrion 9.1) and with the microphone of an iPhone 16.
+Other microphones and phones should work, but have not been tried.
+
 ## Install
 
 In Lyrion: *Settings - Manage Plugins*, add this repository at the bottom of the page:
 
     https://nas963.github.io/lyrion-roomeq-plugin/repo.xml
 
-then tick **Room EQ** and restart Lyrion. The page is under *Settings - Plugins - Room EQ*, or at
-`http://<server>:9000/plugins/RoomEQ/index.html`.
+then tick **Room EQ** and restart Lyrion. Open it from the plugin settings (*Room EQ* - *Open the Room EQ
+page*), or directly at `http://<server>:9000/plugins/RoomEQ/index.html`.
 
 ## Measuring
 

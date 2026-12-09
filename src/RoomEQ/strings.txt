@@ -3,3 +3,9 @@ PLUGIN_ROOMEQ
 
 PLUGIN_ROOMEQ_DESC
 	EN	Measure the room response of a player (USB measurement microphone or a phone) and correct it per channel through SqueezeDSP.
+
+PLUGIN_ROOMEQ_SET_DESC
+	EN	Measurements, correction and presets are all on the Room EQ page.
+
+PLUGIN_ROOMEQ_SET_OPEN
+	EN	Open the Room EQ page

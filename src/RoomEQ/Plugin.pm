@@ -147,6 +147,7 @@ sub initPlugin {
 	Slim::Control::Request::addDispatch([ 'roomeq', $_ ], $cmd{$_}) for keys %cmd;
 	Plugins::RoomEQ::DSP::started();
 	Plugins::RoomEQ::Web->init(rec_file => \&rec_file, spec_file => \&spec_file, sweep_file => \&sweep_file);
+	if (main::WEBUI) { require Plugins::RoomEQ::Settings; Plugins::RoomEQ::Settings->new }
 	$log->info("RoomEQ $VERSION, data in " . data_dir());
 	_start_https();
 	return;
