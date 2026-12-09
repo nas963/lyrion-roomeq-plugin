@@ -7,6 +7,9 @@ no REW, no exporting and importing of filter files.
 
 Bug reports: [GitHub issues](https://github.com/nas963/lyrion-roomeq-plugin/issues)
 
+![Measured response of both channels](docs/response.png)
+<sub>Three seats on a sofa, left and right channel: thin lines are the measurements, thick the expected result of the correction, dotted the measurement made with the correction on. Dashed vertical lines mark the room modes.</sub>
+
 - [What you need](#what-you-need)
 - [Install](#install)
 - [Measuring](#measuring)
@@ -63,6 +66,9 @@ Each channel gets its own fit, shown as a graph: measured (thin), the filters, a
 (thick). You can **edit the filters by hand on the graph**: drag a point (frequency and gain), use the mouse
 wheel for Q, double-click to add or remove a filter, or type the values in the table. *Copy (REW)* gives
 the filters as text.
+
+![Correction per channel, editable on the graph](docs/correction.png)
+<sub>The correction card: target and limits, the fit of each channel with its filters (drag the numbered points), and Apply to the player.</sub>
 
 **Presets** keep named settings per room, for example "Harman", "Flat" and "Night". Choosing one applies it
 to the player at once when its correction is on. All settings and the analysis results are kept on the
