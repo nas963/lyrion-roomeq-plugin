@@ -5,7 +5,7 @@ corrects the room's worst problems (mostly bass peaks) per channel, through the
 [SqueezeDSP](https://github.com/FoxenfurterUK/SqueezeDSP) plugin. Everything is done from one web page:
 no REW, no exporting and importing of filter files.
 
-Bug reports: [GitHub issues](https://github.com/nas963/lyrion-roomeq-plugin/issues)
+**Discussion and support:** [Lyrion forum thread](https://forums.lyrion.org/forum/user-forums/3rd-party-software/1847485-announce-room-eq-measure-your-room-and-correct-it-through-squeezedsp) · Bug reports: [GitHub issues](https://github.com/nas963/lyrion-roomeq-plugin/issues)
 
 ![Measured response of both channels](docs/response.png)
 <sub>Three seats on a sofa, left and right channel: thin lines are the measurements, thick the expected result of the correction, dotted the measurement made with the correction on. Dashed vertical lines mark the room modes.</sub>
