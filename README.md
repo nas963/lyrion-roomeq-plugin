@@ -24,12 +24,18 @@ Bug reports: [GitHub issues](https://github.com/nas963/lyrion-roomeq-plugin/issu
 - **A microphone**, one of:
   - a USB measurement microphone plugged into the server (miniDSP UMIK-1 or similar), best with its
     calibration file;
-  - the microphone of a phone or laptop, through the page's HTTPS address (good for a first look; phone
-    microphones are not calibrated and are weak in the deep bass).
+  - a phone or laptop, through the page's HTTPS address: its own microphone (good for a first look; phone
+    microphones are not calibrated and are often weak in the deep bass) or a USB measurement microphone
+    plugged into it.
 - **SqueezeDSP** (from the Lyrion plugin list) to apply the correction. Measuring works without it.
 
-Tested with a miniDSP UMIK-1 on the server (Linux, Lyrion 9.1) and with the microphone of an iPhone 16.
-Other microphones and phones should work, but have not been tried.
+Tested with a miniDSP UMIK-1 plugged into the server (Linux, Lyrion 9.1), and on an iPhone 16 both with its
+own microphone and with the UMIK-1 plugged into its USB port; on the iPhone 16 the two gave similar results.
+Other phones and microphones have not been tried, and there the differences can be large.
+
+A measurement microphone plugged into a phone makes it easy to measure rooms where the server is far away:
+open the page's HTTPS address on the phone, choose "Microphone on this device", load the calibration file
+and measure, with no cable to the server.
 
 ## Install
 
