@@ -86,15 +86,21 @@ sub limit {
 		}
 	}
 
-	# every player without an EQ gets the native rules back as its own
-	for my $profile (keys %STASH) {
+	# every player without an EQ gets the native rules back as its own. Lyrion looks for its "transcode" rules
+	# (flac at a lower rate) only under the name for all players, where they would also take a corrected player
+	# past SqueezeDSP; so they come as one more rule of the player ("...-1"), tried when the ones before do not do
+	for my $profile (sort keys %STASH) {
 		my ($in, $out, $type) = _split($profile) or next;
+		my $cmd = $STASH{$profile}[0];
+		$type = '*' if $type eq 'transcode';
 		for my $id (@clients) {
 			next if $eq->{$id};
-			my $mine = "$in-$out-$type-$id";
-			next if exists $ct->{$mine};
-			$ct->{$mine} = $STASH{$profile}[0];
-			$cap->{$mine} = $STASH{$profile}[1] if $STASH{$profile}[1];
+			my ($mine, $n) = ("$in-$out-$type-$id", 0);
+			my $slot = $mine;
+			$slot = "$mine-" . ++$n while exists $ct->{$slot} && $ct->{$slot} ne $cmd;
+			next if exists $ct->{$slot};
+			$ct->{$slot} = $cmd;
+			$cap->{$slot} = $STASH{$profile}[1] if $STASH{$profile}[1];
 			$copies++;
 		}
 	}
